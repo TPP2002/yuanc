@@ -14,13 +14,16 @@ public interface ILeakChecker
 public sealed class ServiceLeakChecker(
     Func<LeakCheckOptions, CancellationToken, Task<LeakCheckResult>> capture,
     Func<int, string?, string, bool, LeakCheckOptions> plan,
-    Func<string?> node, Func<DateTime> now, string root, Action<string, string>? write = null) : ILeakChecker
+    Func<string?> node, Func<DateTime> now, string root, Action<string, string>? write = null,
+    Func<Task>? cleanup = null) : ILeakChecker
 {
     public const int Seconds = 120;
     private readonly Action<string, string> writeReport = write ?? WriteReport;
+    private readonly Task startup = cleanup is null ? Task.CompletedTask : Task.Run(cleanup);
 
     public async Task<string> RunAsync(CancellationToken token)
     {
+        await Task.WhenAny(startup).ConfigureAwait(false);
         var started = now();
         var directory = Path.Combine(root, started.ToString("yyyyMMdd-HHmmss"));
         var options = plan(Seconds, node(), directory, false);
@@ -39,7 +42,14 @@ public sealed class ServiceLeakChecker(
     {
         var capture = new LeakCapture(new CommandRunner(), new SystemTcpTable(), new SystemUdpTable());
         return new(capture.RunAsync, LeakCheckPlan.Build,
-            () => LeakCheckPlan.NodeFromKernelConfig(LeakCheckPlan.KernelConfigPath), () => DateTime.Now, LeakCheckPlan.OutputRoot);
+            () => LeakCheckPlan.NodeFromKernelConfig(LeakCheckPlan.KernelConfigPath), () => DateTime.Now, LeakCheckPlan.OutputRoot,
+            cleanup: () => CleanupAsync(capture, LeakCheckPlan.OutputRoot));
+    }
+
+    private static async Task CleanupAsync(LeakCapture capture, string root)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await capture.CleanupOrphansAsync(root, limit.Token).ConfigureAwait(false);
     }
 
     private static void WriteReport(string path, string text)
