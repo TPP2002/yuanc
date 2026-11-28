@@ -30,9 +30,9 @@ Windows 只用于开发和模拟测试，真实系统操作只支持 Linux。
 | 导出诊断 | `exitnode diagnose --output /tmp/exitnode-diagnose.zip` | 导出配置、检查结果、版本和本项目各服务最近的系统日志，自动打码凭据 |
 | 更新 | `exitnode upgrade` | 检查并安装新版本，健康检查不过自动切回原版本，见 [更新与回退说明](../docs/node/更新与回退说明.md) |
 | 撤回 | `exitnode rollback` | 按安装记录倒序撤回；一项失败仍继续处理其他项 |
-| 卸载 | `exitnode uninstall` | 撤回组件并清除安装清单，保留凭据和其他仍存在的数据 |
+| 卸载 | `exitnode uninstall` | 撤回组件并清除安装清单，保留凭据和其他仍存在的数据；装着邀请码鉴权服务时会拒绝，先 `exitnode authserver remove` |
 
-使用其他配置位置时，加 `--config /绝对路径/config.toml`。检查和状态命令可加 `--json`，供其他程序读取。另有 `device`（自用设备的添加、导出、吊销）、`watchdog`、`authsync`、`publisher`、`rescue`、`winclient`、`admin` 几组子命令，说明在 `docs/node/` 下对应的文档里。
+使用其他配置位置时，加 `--config /绝对路径/config.toml`。检查和状态命令可加 `--json`，供其他程序读取。另有 `device`（自用设备的添加、导出、吊销）、`authserver`（在本机装、查看、撤回邀请码鉴权服务，见 [鉴权服务部署说明](../docs/authserver/部署说明.md)）、`watchdog`、`authsync`、`publisher`、`rescue`、`winclient`、`admin` 几组子命令，说明在 `docs/node/` 下对应的文档里。
 
 ## 怎样理解结果
 
