@@ -12,6 +12,8 @@ token_salt = "<独立生成且备份的服务器盐>"
 time_zone = "<节点所在城市的 IANA 时区名,如 Australia/Sydney;留空则客户端用本机配置>"
 country = "<两位大写国家码,如 AU;留空则客户端按 AU>"
 host = "<节点地址>"
+# 节点的公网地址变了以后，发给客户端的地址跟着节点心跳的来源走；节点前面有中继、心跳来源不是客户端该连的地址时填 false。
+host_from_heartbeat = true
 reality_port = "<主通道端口>"
 hy2_port = "<备用通道端口>"
 reality_public_key = "<Reality公钥>"
