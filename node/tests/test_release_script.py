@@ -94,3 +94,18 @@ def test_published_minimum_config_version_is_required_metadata(tmp_path, signing
     with tarfile.open(fileobj=io.BytesIO(archive.read_bytes())) as packed:
         manifest = json.load(packed.extractfile("manifest.json"))
         assert type(manifest["min_config_version"]) is int
+
+
+def test_package_includes_authserver(tmp_path, signing):
+    binary = tmp_path / "sing-box"
+    binary.write_bytes(b"test-kernel")
+    builder = script("build-node-package.py")
+    archive, _ = builder.build("0.2.0", binary, signing, tmp_path / "out")
+    with tarfile.open(fileobj=io.BytesIO(archive.read_bytes())) as packed:
+        names = {m.name for m in packed if m.isfile()}
+        manifest = json.loads(packed.extractfile("manifest.json").read())
+        assert "authserver/app.py" in names
+        assert "authserver/requirements-debian12.txt" in names
+        assert not any("__pycache__" in name or name.endswith(".pyc") for name in names)
+        for name in names - {"manifest.json"}:
+            assert hashlib.sha256(packed.extractfile(name).read()).hexdigest() == manifest["files"][name]

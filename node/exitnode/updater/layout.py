@@ -106,6 +106,16 @@ def running_package():
     return Path(next(iter(spec.submodule_search_locations))).as_posix()
 
 
+def authserver_source(runner) -> str | None:
+    parent = PurePosixPath(running_package()).parent
+    for candidate in (parent / "authserver", parent.parent / "authserver" / "authserver"):
+        source = candidate.as_posix()
+        if all(runner.exists(source + "/" + name)
+               for name in ("__init__.py", "app.py", "requirements-debian12.txt")):
+            return source
+    return None
+
+
 def bootstrap(config, runner):
     source = running_package()
     target = releases(config) + "/" + str(Version(__version__))
@@ -120,6 +130,10 @@ def bootstrap(config, runner):
         raise ValueError("未找到 sing-box，请先安装 sing-box 内核；不会自动下载")
     # 在写入前完整读取源文件，避免半套源程序被误认为可安装。
     expected = {"exitnode/" + name: digest for name, digest in hashes(runner, source).items()}
+    auth_source = authserver_source(runner)
+    if auth_source is not None:
+        expected.update({"authserver/" + name: digest
+                         for name, digest in hashes(runner, auth_source).items()})
     expected["bin/sing-box"] = hashlib.sha256(runner.read_bytes(binary)).hexdigest()
     if "exitnode/__init__.py" not in expected:
         raise ValueError("当前程序目录不完整，无法安装")
@@ -133,6 +147,8 @@ def bootstrap(config, runner):
         runner.mkdir(staging, 0o755)
         try:
             runner.copy_tree(source, staging + "/exitnode")
+            if auth_source is not None:
+                runner.copy_tree(auth_source, staging + "/authserver")
             runner.mkdir(staging + "/bin", 0o755)
             runner.write_bytes(staging + "/bin/sing-box", runner.read_bytes(binary), 0o755)
             manifest = {"version": __version__, "files": expected,

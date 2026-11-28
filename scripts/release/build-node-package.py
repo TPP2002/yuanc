@@ -38,6 +38,17 @@ def build(version, sing_box, key, out, *, sing_box_version="unknown", min_config
             raise ValueError("程序源目录不允许包含链接")
         if path.is_file():
             contents["exitnode/" + path.relative_to(source).as_posix()] = path.read_bytes()
+    auth_source = REPO / "authserver" / "authserver"
+    for name in ("__init__.py", "app.py", "requirements-debian12.txt"):
+        if not (auth_source / name).is_file():
+            raise ValueError("鉴权服务程序不完整")
+    for path in sorted(auth_source.rglob("*")):
+        if "__pycache__" in path.parts or path.suffix == ".pyc":
+            continue
+        if path.is_symlink():
+            raise ValueError("程序源目录不允许包含链接")
+        if path.is_file():
+            contents["authserver/" + path.relative_to(auth_source).as_posix()] = path.read_bytes()
     # 包内版本必须与发布版本一致；修改副本，不改工作区源文件。
     import re
 
