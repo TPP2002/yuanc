@@ -24,6 +24,7 @@ public sealed class LeakCapture(ICommandRunner runner, ITcpTable tcp, IUdpTable 
     Func<IReadOnlySet<IPAddress>?>? localAddresses = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
 {
     public const string NodeMissing = "未找到隧道内核的连接，请先连接，或用 --node 指定节点地址";
+    public const string RunningMarker = "capture.running";
     private readonly Func<TimeSpan, CancellationToken, Task> wait = delay ?? ((span, cancel) => Task.Delay(span, cancel));
     private readonly Func<IReadOnlySet<IPAddress>?> locals = localAddresses ?? SystemLocalAddresses;
 
@@ -36,11 +37,13 @@ public sealed class LeakCapture(ICommandRunner runner, ITcpTable tcp, IUdpTable 
         Directory.CreateDirectory(options.OutputDirectory);
         var etl = Path.Combine(options.OutputDirectory, "capture.etl");
         var pcap = Path.Combine(options.OutputDirectory, "capture.pcapng");
+        var marker = Path.Combine(options.OutputDirectory, RunningMarker);
         var sampler = new ConnectionOwnerSampler(tcp, udp);
         var started = false;
         try
         {
             if (await Step(["filter", "remove"], token) is { } filterFailed) return Unable(filterFailed);
+            TryWrite(marker);
             if (await Step(["start", "--capture", "--comp", "nics", "--file-name", etl], token) is { } startFailed) return Unable(startFailed);
             started = true;
             for (var i = 0; i < Math.Max(1, options.Seconds) * 2; i++)
@@ -59,7 +62,30 @@ public sealed class LeakCapture(ICommandRunner runner, ITcpTable tcp, IUdpTable 
             // 只要 start 成功过就保证 stop 一次,失败也不能把抓包留在后台。
             if (started) await Step(["stop"], CancellationToken.None).ConfigureAwait(false);
             if (!options.KeepCapture) { TryDelete(etl); TryDelete(pcap); }
+            TryDelete(marker);
         }
+    }
+
+    public async Task<int> CleanupOrphansAsync(string root, CancellationToken token)
+    {
+        string[] markers;
+        try
+        {
+            if (!Directory.Exists(root)) return 0;
+            markers = Directory.GetDirectories(root).Select(directory => Path.Combine(directory, RunningMarker)).Where(File.Exists).ToArray();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
+        if (markers.Length == 0) return 0;
+        try { await Step(["stop"], token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return 0; }
+        foreach (var marker in markers)
+        {
+            var directory = Path.GetDirectoryName(marker)!;
+            TryDelete(Path.Combine(directory, "capture.etl"));
+            TryDelete(Path.Combine(directory, "capture.pcapng"));
+            TryDelete(marker);
+        }
+        return markers.Length;
     }
 
     private static LeakCheckResult Analyze(LeakCheckOptions options, string pcap, IReadOnlySet<IPAddress> local,
@@ -121,6 +147,12 @@ public sealed class LeakCapture(ICommandRunner runner, ITcpTable tcp, IUdpTable 
     private static void TryDelete(string path)
     {
         try { File.Delete(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static void TryWrite(string path)
+    {
+        try { File.WriteAllText(path, ""); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
