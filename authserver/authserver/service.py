@@ -1,10 +1,33 @@
 """HTTP 与离线管理共用业务事务。"""
 
+import ipaddress
 from datetime import datetime, timedelta
 from uuid import uuid4
 
 from .db import audit
 from .security import hash_token, hy2_password, iso, new_invite_code, new_token, now
+
+# 心跳从这些网段来，说明节点和本服务在同一台机器或同一个内网，看不出节点的公网地址。
+NOT_PUBLIC = tuple(ipaddress.ip_network(value) for value in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+    "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3"))
+
+
+def public_ipv4(value):
+    """心跳来源是公网 IPv4 地址时返回它的标准写法，否则返回 None。"""
+    if not isinstance(value, str):
+        return None
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return None
+    if address.version == 6:
+        address = address.ipv4_mapped
+        if address is None:
+            return None
+    if any(address in network for network in NOT_PUBLIC):
+        return None
+    return str(address)
 
 
 class Problem(Exception):
@@ -234,6 +257,12 @@ class Service:
             conn.execute("UPDATE devices SET last_seen = ? WHERE id = ?", (at, device["id"]))
             audit(conn, "device:" + device["id"], "session.create", at, ip)
             node = self.settings.node.model_dump()
+            if self.settings.node.host_from_heartbeat:
+                # 节点的公网地址会变：以最近一次心跳的来源为准，看不出公网地址时用配置里的。
+                beat = conn.execute("SELECT ip FROM node_heartbeat WHERE id = 1").fetchone()
+                reported = None if beat is None else public_ipv4(beat["ip"])
+                if reported is not None:
+                    node["host"] = reported
             # Node excludes the local certificate path and exports the loaded PEM lines.
             node.update(uuid=device["uuid"], hy2_password=hy2_password(device["uuid"], self.salt))
             return {"session_token": raw, "session_expires_at": expires,

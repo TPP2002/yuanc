@@ -54,6 +54,8 @@ class Node(Section):
     hy2_certificate_path: str = Field(min_length=1, exclude=True, repr=False)
     # 节点 secrets/hy2.obfs 的本地副本；留空表示节点未启用混淆。
     hy2_obfs_password_path: str = Field(default="", exclude=True, repr=False)
+    # 发给客户端的节点地址跟不跟节点心跳的来源地址走；节点前面有中继时填 false。
+    host_from_heartbeat: bool = Field(default=True, exclude=True)
     _certificate: list[str] = PrivateAttr(default_factory=list)
     _obfs_password: str = PrivateAttr(default="")
 
