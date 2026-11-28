@@ -66,18 +66,7 @@ public static class KillSwitchPlanner
             new DisableForeignAllowRules()
         };
         actions.AddRange(NodeRules(nodeIps, programPath, hy2Port, realityPort));
-        if (auth is not null)
-        {
-            if (auth.Address is null || auth.Address.AddressFamily != AddressFamily.InterNetwork)
-                throw new ArgumentException("鉴权服务器必须是 IPv4 数字地址。", nameof(auth));
-            if (auth.Port is < 1 or > 65535)
-                throw new ArgumentException("鉴权服务器端口必须在 1 到 65535 之间。", nameof(auth));
-            if (string.IsNullOrWhiteSpace(auth.Program) || !Path.IsPathFullyQualified(auth.Program))
-                throw new ArgumentException("后台服务程序必须是绝对路径。", nameof(auth));
-            actions.Add(new AddRule(Prefix + "Auth", "Outbound", "Allow", Program: auth.Program,
-                RemoteAddress: [auth.Address.ToString()], Protocol: "TCP",
-                RemotePort: auth.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-        }
+        if (auth is not null) actions.Add(AuthRule(auth));
         actions.Add(new AddRule(Prefix + "Tun", "Outbound", "Allow", LocalAddress: [TunAddress]));
         actions.Add(new AddRule(Prefix + "Loopback", "Outbound", "Allow", RemoteAddress: ["127.0.0.0/8", "::1"]));
         actions.Add(new AddRule(Prefix + "Dhcp", "Outbound", "Allow", Program: DhcpProgram, Service: "Dhcp", RemoteAddress: ["255.255.255.255", "LocalSubnet"], Protocol: "UDP", LocalPort: "68", RemotePort: "67"));
@@ -85,6 +74,22 @@ public static class KillSwitchPlanner
         actions.Add(new VerifyProfiles());
         actions.Add(new Audit());
         return actions.AsReadOnly();
+    }
+
+    /// <summary>只重放「后台服务到登录服务器」那一条放行:保持保护启动时程序路径变了用。脚本会顺手更新恢复记录里的这一条。</summary>
+    public static IReadOnlyList<FirewallAction> RefreshAuth(AuthEndpoint auth) => [AuthRule(auth)];
+
+    private static AddRule AuthRule(AuthEndpoint auth)
+    {
+        if (auth.Address is null || auth.Address.AddressFamily != AddressFamily.InterNetwork)
+            throw new ArgumentException("鉴权服务器必须是 IPv4 数字地址。", nameof(auth));
+        if (auth.Port is < 1 or > 65535)
+            throw new ArgumentException("鉴权服务器端口必须在 1 到 65535 之间。", nameof(auth));
+        if (string.IsNullOrWhiteSpace(auth.Program) || !Path.IsPathFullyQualified(auth.Program))
+            throw new ArgumentException("后台服务程序必须是绝对路径。", nameof(auth));
+        return new AddRule(Prefix + "Auth", "Outbound", "Allow", Program: auth.Program,
+            RemoteAddress: [auth.Address.ToString()], Protocol: "TCP",
+            RemotePort: auth.Port.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     public static IReadOnlyList<FirewallAction> UpdateNode(IReadOnlyList<IPAddress> newIps, string programPath, int hy2Port, int realityPort = 443)

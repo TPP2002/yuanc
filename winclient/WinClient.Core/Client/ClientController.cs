@@ -226,6 +226,7 @@ public sealed class ClientController : IDisposable
                 keptProtection = true;
                 environmentApplied = environment?.HasPendingState ?? false;
                 WriteJournal("启动：接回断网保护，随后自动连接");
+                await RefreshAuthPermitAsync();
                 SyncPatrol();
             }
             else if (keptMissing)
@@ -291,6 +292,22 @@ public sealed class ClientController : IDisposable
             message = warning + " " + message;
             Publish();
         }
+    }
+
+    /// <summary>
+    /// 自动更新后后台服务的程序路径变了,恢复记录里那条「后台服务到登录服务器」的放行还绑着旧路径,新进程取不到会话。
+    /// 取会话之前先换成现在的路径;没换成只记一行,连接照常往下走。
+    /// </summary>
+    private async Task RefreshAuthPermitAsync()
+    {
+        if (sessionSource is not AuthServerSessionSource || authEndpoint is null) return;
+        try
+        {
+            var changed = await firewall.RefreshAuthAsync(authEndpoint);
+            WriteJournal(changed ? "启动：登录服务器的放行已换成当前程序" : "启动：登录服务器的放行不用换");
+        }
+        catch (Exception ex) when (IsOperational(ex))
+        { WriteJournal("启动：登录服务器的放行没换成：" + ConnectJournal.Describe(ex)); }
     }
 
     public async Task RedeemAsync(string code)
