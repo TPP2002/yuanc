@@ -25,6 +25,8 @@ public interface IKillSwitch
     Task UpdateNodeAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port);
     Task RemoveAsync();
     Task<string?> RecoverAsync();
+    /// <summary>保持保护启动用:恢复记录里「后台服务到登录服务器」的放行和现在的不一样时换成现在的,返回换没换。</summary>
+    Task<bool> RefreshAuthAsync(AuthEndpoint auth) => Task.FromResult(false);
     Task ApplyAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, int realityPort, AuthEndpoint? auth = null) =>
         realityPort == 443 ? ApplyAsync(ips, program, hy2Port, auth) : throw new InvalidOperationException("当前断网保护不支持此出口端口。");
     Task UpdateNodeAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, int realityPort) =>
@@ -46,6 +48,7 @@ public sealed class KillSwitchApplier : IKillSwitch
     public const string RoutePatrolFailed = "兜底路由缺失且未能重建,隧道中断时虚拟机与 WSL 的流量可能直连,请联系管理员";
     public const string ScriptTimedOut = "系统防火墙设置超过时限没有完成，已中止。";
     public const string NoRecordRemoveWarning = "断网保护的恢复记录不见了，系统防火墙的默认出站已按 Windows 默认改回「允许」；原来设成「阻止」的，请到 Windows 安全中心改回。";
+    public const string WfpAuthRefreshFailed = "系统过滤层里登录服务器的放行没能换成当前程序。";
     internal TimeSpan ScriptTimeout { get; init; } = TimeSpan.FromSeconds(180);
     private readonly ICommandRunner runner;
     private readonly Action<string>? log;
@@ -140,6 +143,38 @@ public sealed class KillSwitchApplier : IKillSwitch
         ExecuteAsync(KillSwitchPlanner.UpdateNode(ips, program, hy2Port, realityPort),
             () => WfpPlanner.PlanGlobal(ips, program, hy2Port, realityPort, lastAuth), phase: "换节点");
     public Task RemoveAsync() => ExecuteAsync([new RemoveRulesByPrefix(KillSwitchPlanner.Prefix), new RestoreProfileDefault()], remove: true, phase: "撤销");
+
+    public async Task<bool> RefreshAuthAsync(AuthEndpoint auth)
+    {
+        var actions = KillSwitchPlanner.RefreshAuth(auth); // 参数不对先抛,不碰系统。
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var record = KillSwitchRecord.Read(StatePath);
+            if (record is null || record.Mode != "global" || record.Has((AddRule)actions[0])) return false;
+            var wfpFailed = false;
+            if (wfp is not null && !File.Exists(wfpOffPath) && record.Node() is { } node)
+            {
+                try
+                {
+                    // 过滤层里本来有本项目的过滤器才重装;内核路径、节点地址和端口照记录里的两条节点放行。
+                    if (wfp.ListFilterNames().Count > 0)
+                    {
+                        var policy = WfpPlanner.PlanGlobal(node.Ips, node.Program, node.Hy2Port, node.RealityPort, auth);
+                        wfp.Install(policy);
+                        wfpPolicy = policy;
+                        lastAuth = auth;
+                        WriteLog("过滤层换登录放行：成功");
+                    }
+                }
+                catch (WfpException) { WriteLog("过滤层换登录放行：失败"); wfpFailed = true; }
+            }
+            await RunActionsAsync(actions, "换登录放行").ConfigureAwait(false);
+            if (wfpFailed) throw new WfpUnavailableException(WfpAuthRefreshFailed);
+            return true;
+        }
+        finally { gate.Release(); }
+    }
 
     public Task ApplyAppsAsync(IReadOnlyList<string> programs) => ApplyAppsAsync(programs, programs);
 
