@@ -502,6 +502,27 @@ def test_upgrade_never_changes_independent_rescue(signing):
     assert {p: v for p, v in runner.files.items() if p.startswith("/opt/exitnode-rescue/")} == before
 
 
+@pytest.mark.parametrize("with_authserver", [True, False])
+def test_bootstrap_includes_authserver_when_present(signing, monkeypatch, with_authserver):
+    config, runner = prepared(signing)
+    source = "/running/exitnode"
+    monkeypatch.setattr(layout, "running_package", lambda: source)
+    runner.files[source + "/__init__.py"] = b"original"
+    runner.remove_tree(OLD)
+    runner.remove(CURRENT)
+    runner.files[config.proxy.binary] = b"kernel"
+    if with_authserver:
+        for name in ("__init__.py", "app.py", "requirements-debian12.txt"):
+            runner.files["/running/authserver/" + name] = "# test source\n"
+    layout.bootstrap(config, runner)
+    manifest = json.loads(runner.files[OLD + "/manifest.json"])
+    assert ("authserver/app.py" in manifest["files"]) is with_authserver
+    assert runner.exists(OLD + "/authserver/app.py") is with_authserver
+    assert layout.valid_release(runner, OLD)
+    if with_authserver:
+        assert manifest["files"]["authserver/app.py"] == hashlib.sha256(b"# test source\n").hexdigest()
+
+
 HIGHEST = DATA + "/updater/highest.json"
 PENDING = DATA + "/updater/pending.json"
 

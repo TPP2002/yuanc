@@ -12,7 +12,7 @@ import unicodedata
 import zipfile
 from pathlib import PurePosixPath
 
-from . import __version__, authsync, device, nft, publisher, report, service, systemd
+from . import __version__, authdeploy, authsync, device, nft, publisher, report, service, systemd
 from .admin import publish as winclient_publish
 from .admin import server as admin_server
 from .config import ConfigError, load
@@ -31,7 +31,7 @@ JOURNAL_UNITS = ("exitnode-proxy.service", "exitnode-admin.service", "exitnode-n
                  "exitnode-watchdog.service", "exitnode-rescue.service",
                  "exitnode-recover.service", "exitnode-authsync.service",
                  "exitnode-publisher.service", "exitnode-console.service",
-                 "exitnode-console-status.service")
+                 "exitnode-console-status.service", "exitnode-authserver.service")
 
 
 class ChineseParser(argparse.ArgumentParser):
@@ -82,6 +82,20 @@ def parser():
             command.add_argument("--to-step", help="保留该步骤及之前的步骤")
         if name == "uninstall":
             command.add_argument("--purge", action="store_true", help="同时永久删除凭据目录")
+    authserver = sub.add_parser("authserver", help="装、查看或撤回本机的邀请码鉴权服务")
+    authserver.add_argument("--config", default=argparse.SUPPRESS, help="配置文件路径")
+    actions = authserver.add_subparsers(dest="authserver_action", required=True)
+    for name in ("install", "status", "remove"):
+        action = actions.add_parser(name)
+        action.add_argument("--config", default=argparse.SUPPRESS, help="配置文件路径")
+        if name == "install":
+            action.add_argument("--port", type=int, default=None)
+            action.add_argument("--host", default=None)
+            action.add_argument("--replace", action="store_true")
+        elif name == "status":
+            action.add_argument("--json", action="store_true")
+        else:
+            action.add_argument("--purge", action="store_true")
     devices = sub.add_parser("device", help="管理自用设备与配对文件", description="管理自用设备与配对文件")
     devices.add_argument("--config", default=argparse.SUPPRESS, help="配置文件路径")
     actions = devices.add_subparsers(dest="device_action", title="设备操作", required=True)
@@ -567,6 +581,18 @@ def main(argv=None, runner=None, rescue_runner=None):
     try:
         runner = runner if runner is not None else RealRunner()
         config = load(args.config, runner)
+        if args.command == "authserver":
+            if args.authserver_action == "install":
+                return authdeploy.install(config, args.config, runner, port=args.port,
+                                          host=args.host, replace=args.replace)
+            if args.authserver_action == "remove":
+                return authdeploy.remove(config, args.config, runner, purge=args.purge)
+            value = authdeploy.status(config, runner)
+            if args.json:
+                print(json.dumps(value, ensure_ascii=False))
+            else:
+                authdeploy.print_status(value)
+            return 0 if value["installed"] and value["active"] and value["drift"] is False else 1
         if args.command == "admin":
             from .log import configure
 
@@ -683,6 +709,9 @@ def main(argv=None, runner=None, rescue_runner=None):
                 _diagnose(runner, config, result, args.output)
                 return 0
             return 0 if status.state == State.NORMAL else 1
+        if args.command == "uninstall" and runner.exists(authdeploy.STATE):
+            print("这台主机还装着鉴权服务,请先运行 exitnode authserver remove 再撤回节点。")
+            return 1
         manifest_path = str(PurePosixPath(config.node.data_dir) / "manifest.json")
         manifest = Manifest(manifest_path, runner)
         if args.command == "init":

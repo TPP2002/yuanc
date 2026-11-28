@@ -117,6 +117,25 @@ def tick(config, runner):
         runner.release_lock(lock)
 
 
+def revoke_remote(config, runner) -> int:
+    lock = _path(config, "registry.lock")
+    if runner.lock_busy(_path(config, "updater.lock")) or not runner.acquire_lock(lock):
+        raise ValueError("节点正在更新或同步名单,请稍后重跑")
+    try:
+        original = device.registry(config, runner).all()
+        remote = [d for d in original if d.account_id != "local"]
+        planned, diff = sync.plan(remote, [])
+        updates = iter(planned[:len(remote)])
+        merged = [d if d.account_id == "local" else next(updates) for d in original]
+        merged.extend(planned[len(remote):])
+        validate_devices(merged)
+        if merged != original:
+            service.publish(config, runner, devices=merged)
+        return len(diff["removed"])
+    finally:
+        runner.release_lock(lock)
+
+
 def check(config, runner):
     ok = False
     try:
