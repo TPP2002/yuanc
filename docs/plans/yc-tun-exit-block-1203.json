@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "taskId": "SEC-WIN-TUN-SOURCE-PHYS-LEAK-1203",
+  "slug": "yc-tun-exit-block-1203",
+  "title": "过滤层拦下源地址是隧道地址、却要从物理网卡出去的包",
+  "goal": "一、要解决什么\n\n看板 SEC-WIN-TUN-SOURCE-PHYS-LEAK-1203。断网保护的两道闸(防火墙规则 YuanC-KS-Tun 与过滤层 YuanC-WFP-Tun-*)都按源地址是隧道地址(172.19.0.1 / fdfe:dcba:9876::1)放行,没看包从哪块网卡出去。2026-12-03 在国内电脑上实测:连接期间加一条指向物理网卡的明细路由,已有连接随后发出的 9 个包、新建连接的 4 个包带着源地址 172.19.0.1 从物理网卡出去。\n\n派单方已在真机用临时过滤器验证:出站授权层加一条「本地地址是隧道地址、且下一跳网卡类型是以太网」的阻止过滤器,新连接和已有连接都变成 0 个包,正常上网不受影响。照这个做。\n\n二、代码\n\n1. winclient/WinClient.Core/Firewall/WfpNative.cs:在 FWPM_CONDITION_FLAGS 那行后面加:\n   internal static readonly Guid FWPM_CONDITION_NEXTHOP_INTERFACE_TYPE = new(\"97537c6c-d9a3-4767-a381-e942675cd920\"); // um/fwpmu.h\n2. winclient/WinClient.Core/Firewall/WfpPlanner.cs:\n   - WfpFilterSpec 末尾加可选参数 int[]? NextHopInterfaceTypes = null。\n   - WfpPlanner 加两个公开成员:\n     public const byte TunExitBlockWeight = 13;\n     // 以太网、拨号、无线、系统隧道、移动宽带;本产品的隧道网卡是 53,不在其中。\n     public static readonly int[] TunExitInterfaceTypes = [6, 23, 71, 131, 243, 244];\n   - PlanGlobal:四条 Block-* 之后、Dns53-* 之前,加两条(ConnectV4、ConnectV6),名字 Prefix + \"TunExit-\" + layer,WfpAction.Block,权重 TunExitBlockWeight,LocalAddress 与同层的 Tun-* 相同,NextHopInterfaceTypes 为 TunExitInterfaceTypes 的副本(ToArray())。上面一行中文注释说明:源地址是隧道地址、却要从物理网卡出去的包一律拦下。\n   - PlanApps:每个程序每一层在 Block 那条后面加一条 prefix + \"TunExit-\" + layer,WfpAction.Block,权重 TunExitBlockWeight,AppPath 为该程序,LocalAddress 与同层 Tun 相同,NextHopInterfaceTypes 同上。每个程序从六条变成八条。\n   其余过滤器的名字、次序、权重、条件一个不动。\n3. winclient/WinClient.Core/Firewall/WfpEngine.cs 的 Conditions:在处理 LocalAddress 之后,spec.NextHopInterfaceTypes 不为 null 时:空数组抛 ArgumentException(\"过滤网卡类型不能为空。\");否则每个值加一条 Condition(FWPM_CONDITION_NEXTHOP_INTERFACE_TYPE, FWP_UINT32, new() { uint32 = (uint)值 })(同字段连续排列,系统按或匹配)。只有 ConnectV4、ConnectV6 层能用,别的层带了这个字段抛 ArgumentException(\"过滤网卡类型只能用在出站层。\")。\n4. 防火墙脚本(KillSwitchPlanner)、路由、巡检、控制器一个字不动。巡检按名字比对,新过滤器会自动纳入。\n\n三、测试\n\n(1) winclient/WinClient.Tests/WfpPlannerTests.cs:\n- 新增 TunExitBlocksTunnelSourceOnPhysicalInterfaces:PlanGlobal 里名字含 \"TunExit-\" 的恰好两条,分别是 ConnectV4、ConnectV6;Action 为 Block、Weight 13、LocalAddress 分别是 172.19.0.1 与 fdfe:dcba:9876::1、NextHopInterfaceTypes 逐个等于 6,23,71,131,243,244;AppPath、RemoteAddresses、Protocol、LocalPort、RemotePort 全为 null、Loopback 为 false;TunExitBlockWeight 大于 ExactPermitWeight;TunExitInterfaceTypes 不含 53 与 24(本产品隧道网卡、回环)。\n- 新增 AppsTunExitIsScopedToEachProgram:PlanApps 两个程序,名字含 \"TunExit-\" 的共四条,每条 AppPath 是对应程序、LocalAddress 与层对应、权重 13、Block、NextHopInterfaceTypes 同上。\n- 新增 EveryTunPermitHasAMatchingExitBlock:PlanGlobal 与 PlanApps 里,每条 Action 为 Permit、LocalAddress 不为 null、层是 ConnectV4 或 ConnectV6 的过滤器,都能找到一条同层、同 LocalAddress、同 AppPath、权重更高、NextHopInterfaceTypes 不为空的 Block。\n- 既有测试只许改下面这些期望,别的不动:\n  · GlobalHasExactlyTwentyTwoInContractOrder:改名 GlobalHasExactlyTwentyFourInContractOrder,名单在 \"Block-AcceptV6\" 与 \"Dns53-ConnectV4\" 之间加 \"TunExit-ConnectV4\", \"TunExit-ConnectV6\"。\n  · AuthIsNarrowAndBetweenNodesAndBlocks:总数 23 → 25。\n  · BlocksAreUnconditionalAndPermitsHaveHigherWeight:Block 条数 6 → 8。\n  · AppsPlanHasNoDnsBlock:权重集合 { 0, 10 } → { 0, 10, 13 }。\n  · AppsHaveSixRulesEachAndNoGlobalBlock:改名 AppsHaveEightRulesEachAndNoGlobalBlock;总数 12 → 16;每个程序 Skip(i * 6).Take(6) → Skip(i * 8).Take(8);层次序改成 ConnectV4 四条、ConnectV6 四条;「Block 恰为无条件」那条断言只对名字不含 \"TunExit-\" 的 Block 做。\n  · AppsAcceptsLargeFilterProgramList:600 → 800;2080 * 6 → 2080 * 8。\n(2) winclient/WinClient.Tests/WfpLiveTests.cs 新增一条 [WfpLiveFact] NextHopInterfaceTypeNarrowsBlock(默认跳过,真机设变量才跑):装一条 Rule(\"NextHop-Block\", \"192.0.2.1/32\") with { NextHopInterfaceTypes = 本机所有在用网卡的类型(NetworkInterface.GetAllNetworkInterfaces() 里 OperationalStatus.Up 的 (int)NetworkInterfaceType,去重;GetPhysicalAddress 不看) } → AssertBlocked(\"192.0.2.1\");再装一条同样的但 NextHopInterfaceTypes = [37](本机没有的类型)→ 连接结果不是 AccessDenied。安全闸 InstallGuarded、Guard 不动。\n(3) winclient/WinClient.Tests/WfpEngineConditionTests.cs 不需要新建;Conditions 是私有方法,不为测试改可见性。\n若还有别的既有测试变红,停下交 blocked 写 forks,不许改断言。\n\n四、文档(docs/winclient/断网保护加固说明.md)\n\n1. 「全部流量模式自用版恰好 22 条、分发版 23 条」→「恰好 24 条、分发版 25 条」;「权重分四档:回环、隧道网卡、节点与鉴权放行为 12」→「权重分五档:隧道地址从物理网卡出去的阻断为 13,回环、隧道网卡、节点与鉴权放行为 12」。\n2. 过滤器表在「Block-AcceptV6」与「Dns53-ConnectV4」之间加两行,后面的序号顺延:\n   | 21 / 22 | `YuanC-WFP-TunExit-ConnectV4` | 阻止；本地地址 `172.19.0.1/32`，下一跳网卡类型为 6、23、71、131、243、244 |\n   | 22 / 23 | `YuanC-WFP-TunExit-ConnectV6` | 阻止；本地地址 `fdfe:dcba:9876::1/128`，下一跳网卡类型同上 |\n   Dns53 两行变成 23 / 24、24 / 25。\n3. 表下「两条 `Dns53` 过滤器追加在四条兜底阻止之后」→「两条 `Dns53` 过滤器排在最后」;「权重从高到低为 12、11、10、0:回环…」→「权重从高到低为 13、12、11、10、0:隧道地址从物理网卡出去的阻断最高,回环…」(后面的话不动)。\n4. 紧接着那一段后面新加一段:\n   「两条 `TunExit` 过滤器管的是:源地址是隧道地址、却要从物理网卡出去的包。放行隧道流量只看源地址,别的软件加了一条走物理网卡的明细路由时,已有连接和冒用隧道地址的新连接会从物理网卡出去。下一跳网卡类型 6 是以太网、23 是拨号、71 是无线、131 是系统隧道、243 与 244 是移动宽带;本产品的隧道网卡是 53,不受影响。2026-12-03 国内电脑实测:不加这两条时,已有连接漏出 9 个包、新连接漏出 4 个包;用临时过滤器按同样条件拦,都是 0 个包,正常上网不受影响。正式版装上后的复测见真机记录。」\n5. 仅指定程序模式那一段:「每个程序文件六条,依次为 ConnectV4 的 `App<i>-Loopback-ConnectV4`、`App<i>-Tun-ConnectV4`、`App<i>-Block-ConnectV4`,然后 ConnectV6 的同名三条」→「每个程序文件八条,依次为 ConnectV4 的 `App<i>-Loopback-ConnectV4`、`App<i>-Tun-ConnectV4`、`App<i>-Block-ConnectV4`、`App<i>-TunExit-ConnectV4`,然后 ConnectV6 的同名四条」;「回环和本地 TUN 地址允许、权重 10,其余仅按程序阻止、权重 0」后面加「;`TunExit` 阻止隧道地址从物理网卡出去、权重 13」。\n6. 「域名查询端口不随局域网放行」一节里「它们追加在四条兜底阻止之后,既有过滤器的名字和先后次序不变。全部流量模式共 22 条,有鉴权时 23 条。」→「它们排在最后,既有过滤器的名字和先后次序不变。全部流量模式现在共 24 条,有鉴权时 25 条。」\n原文用的是全角标点,照原文的标点写。\n\n五、交活说明写清:改了哪几处;既有测试改了哪几条的哪几个期望;BUILD、T-WFP、TEST 的结果。\n",
+  "background": "项目:Windows 客户端(.NET 9、C# 13)。winclient/WinClient.Core 是纯逻辑,测试 WinClient.Tests 只引用 Core。\n\n开工先读(全文):\n- winclient/WinClient.Core/Firewall/WfpPlanner.cs、WfpEngine.cs、WfpNative.cs\n- winclient/WinClient.Tests/WfpPlannerTests.cs、WfpLiveTests.cs、WfpApplierTests.cs(后者只读)\n- docs/winclient/断网保护加固说明.md 的「系统过滤层第二道闸(WFP)」与「域名查询端口不随局域网放行」两节\n\n坑与规矩:\n- 本机是开发机:不许安装、启动、停止本产品的后台服务,不许往系统里装过滤器、改防火墙、改路由、改注册表。WfpLiveTests 默认跳过,不许设 YUANC_WFP_LIVE。\n- 本单不新增任何起进程的代码。\n- WfpFilterSpec 是 record,带数组字段的相等比较按引用;新字段放最后、默认 null,既有的相等断言不受影响。新测试逐字段比,数组用 Assert.Equal 逐个比。\n- 工位里不许装依赖;缺依赖、要改施工面外的文件、要放宽断言,停下交 blocked 并写 forks。\n- 命令单独一条执行:不要写 cd &&、管道、2>&1。\n- 构建前会自动取两个第三方件(winclient/third_party/cache/ 里有压缩包时不联网)。\n- 代码注释写中文,简短。",
+  "nonGoals": [
+    "不改防火墙脚本与巡检逻辑",
+    "不改路由守护",
+    "不加新的过滤层(回退到旧版时旧版认不得会清不掉)",
+    "不改内核配置",
+    "不改界面",
+    "不打发布包,不改版本号,不做真机实测"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Firewall/WfpPlanner.cs",
+    "winclient/WinClient.Core/Firewall/WfpEngine.cs",
+    "winclient/WinClient.Core/Firewall/WfpNative.cs",
+    "winclient/WinClient.Tests/WfpPlannerTests.cs",
+    "winclient/WinClient.Tests/WfpLiveTests.cs",
+    "docs/winclient/断网保护加固说明.md"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/design/**",
+    "docs/plans/**",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.App/**",
+    "winclient/WinClient.Core/Diagnostics/**",
+    "winclient/WinClient.Core/Client/**",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-WFP",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~WfpPlannerTests|FullyQualifiedName~WfpApplierTests|FullyQualifiedName~WfpLiveTests"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "规划与套用全绿,三条新规划测试真跑到;真机过滤测试默认跳过。旧代码证红由派单方手工做。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 5400,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先加 (1)(2) 的新测试。",
+    "照 goal 二改代码。",
+    "照 (1) 改既有期望。",
+    "改文档。",
+    "BUILD、T-WFP、TEST 全绿后交活。"
+  ]
+}

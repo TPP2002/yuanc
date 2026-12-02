@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-LEAKCHECK-TUNSRC-BLIND-1203",
+  "slug": "yc-leakcheck-tunsrc-1203",
+  "title": "泄漏检测认出源地址是隧道地址、却从物理网卡发出的包",
+  "goal": "一、要解决什么\n\n看板 WINCLIENT-LEAKCHECK-TUNSRC-BLIND-1203。泄漏检测现在把任一端在隧道网段(172.19.0.0/30、fdfe:dcba:9876::/126)的包一律算「隧道内」。2026-12-03 国内电脑抓包证实:电脑上有走物理网卡的明细路由时,源地址 172.19.0.1 的包会从物理网卡发出去。这种真泄漏现在会被算成隧道内,报「未发现可疑流量」。\n\n隧道网卡的包没有以太网头(按裸 IP 解);从物理网卡发出的包有以太网头,源网卡地址是本机网卡。按这个区分。\n\n二、代码(基点分支已有 CapturedPacket.ToThisPc 与 localMacs 的传递,照着加)\n\n1. winclient/WinClient.Core/Diagnostics/PcapNgReader.cs:CapturedPacket 加\n   /// <summary>以太网帧的源网卡地址是本机网卡、目的网卡地址不是本机网卡。没给本机网卡地址或没有以太网头时为 false。</summary>\n   public bool FromThisPc { get; init; }\n2. winclient/WinClient.Core/Diagnostics/PacketParser.cs:和 ToThisPc 同一处、同样的前提(走了以太网头、给了 localMacs)下算 FromThisPc:源在 localMacs 里且目的不在 → true。IsToThisPc 可以拆成取两个地址的小方法,不重复写;其余不动。\n3. winclient/WinClient.Core/Diagnostics/LeakClassifier.cs 的 Classify:隧道那一行改成\n       // 源地址是隧道地址、帧却是从物理网卡发出去的,不算隧道内,照常往下判。\n       if ((IsTunnel(packet.Source) || IsTunnel(packet.Destination)) && !LeftByPhysical(packet)) { tunnel++; continue; }\n   加私有方法\n       private static bool LeftByPhysical(CapturedPacket packet) =>\n           packet.FromThisPc && IsTunnel(packet.Source!) && !IsTunnel(packet.Destination!);\n   后面的 FindLanDnsPeer → FindOutboundPeer → IsInbound → 放行 一个字不动:目的端是公网非节点地址就记成可疑,别的照旧。\n4. LeakCapture.cs、LeakReportFormatter.cs 不动。网卡地址不进报告、摘要、日志、异常。\n\n三、测试\n\n(1) winclient/WinClient.Tests/LeakCaptureTests.cs 新增:\n- TunnelSourceLeavingPhysicalIsSuspicious:源 172.19.0.1、目的 8.8.8.8、TCP 50000→443、FromThisPc = true 两个包 → Suspicious 一条,Remote 8.8.8.8、RemotePort 443、Count 2;Tunnel == 0;ExitCode 1;JSON 序列化结果不含 \"172.19.0.1\"。\n- TunnelSourceWithoutEthernetStaysTunnel:同样的包 FromThisPc = false → Suspicious 为空、Tunnel == 2、ExitCode 0。\n- TunnelV6SourceLeavingPhysicalIsSuspicious:源 fdfe:dcba:9876::1、目的 2606:4700::1111、FromThisPc = true → Suspicious 一条。\n- TunnelToTunnelStaysTunnel:源 172.19.0.1、目的 172.19.0.2、FromThisPc = true → Tunnel == 1、Suspicious 为空。\n- TunnelSourceToNodeLeavingPhysicalIsAllowed:源 172.19.0.1、目的是 Context() 里的节点地址、FromThisPc = true → Suspicious 为空、Tunnel == 0。\n- 端到端一条 CaptureReportsTunnelSourceOnPhysical:以太网 IPv4 帧(172.19.0.1 → 8.8.8.8 TCP),源网卡地址 02:00:00:00:00:01,LeakCapture 传 localMacs 含 0x020000000001 → 退出码 1、Suspicious 一条;同一文件里另放一个同样内容的裸 IP 包,只算 Tunnel == 1。帧里的网卡地址直接改 PcapBuilder 产出的前 12 字节,不改 PcapBuilder。\n(2) winclient/WinClient.Tests/PcapNgReaderTests.cs 新增 ReadsFromThisPcFromEthernetAddresses:localMacs 含源 → true;源和目的都含 → false;不传 → false;裸 IP → false;带 VLAN 的帧含源 → true;ToThisPc 与 FromThisPc 不会同时为 true。\n既有测试一条不改。有别的变红就停下交 blocked 写 forks。\n\n四、文档(docs/winclient/泄漏检测说明.md)\n\n「判定规则」里「任一端在隧道网段 172.19.0.0/30 或 fdfe:dcba:9876::/126 的包属于隧道网卡内部,跳过。」后面加一句:「源端在隧道网段、帧却从物理网卡发出去的不算隧道内,照下面几条判。」\n\n五、交活说明写清:改了哪几处;BUILD、T-BLIND、TEST 的结果。\n",
+  "background": "项目:Windows 客户端(.NET 9、C# 13)。winclient/WinClient.Core 是纯逻辑,测试 WinClient.Tests 只引用 Core。基点是 origin/codex/yc-leakcheck-outbound-1203(上一张单,PR 130,还没合主干),本单接着它改。\n\n开工先读(全文):\n- winclient/WinClient.Core/Diagnostics/LeakClassifier.cs、LeakCapture.cs、PacketParser.cs、PcapNgReader.cs\n- winclient/WinClient.Tests/LeakCaptureTests.cs、PcapNgReaderTests.cs(PcapBuilder 在同文件里)\n- docs/winclient/泄漏检测说明.md\n\n坑与规矩:\n- 本机是开发机:不许安装、启动、停止本产品的后台服务,不许真的抓包,不许改防火墙、路由、注册表和系统设置。\n- 本单不新增任何起进程的代码。\n- CapturedPacket 是 record,既有测试拿它做相等比较;FromThisPc 默认 false,这些比较不受影响。\n- 工位里不许装依赖;缺依赖、要改施工面外的文件、要放宽断言,停下交 blocked 并写 forks。\n- 命令单独一条执行:不要写 cd &&、管道、2>&1。\n- 构建前会自动取两个第三方件(winclient/third_party/cache/ 里有压缩包时不联网)。\n- 代码注释写中文,简短。",
+  "baseRef": "origin/codex/yc-leakcheck-outbound-1203",
+  "nonGoals": [
+    "不改抓包命令与参数",
+    "不改退出码定义、报告字段与界面文字",
+    "不改局域网 53 判定与节点鉴权放行",
+    "不打发布包,不改版本号,不做真机实测"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Diagnostics/LeakClassifier.cs",
+    "winclient/WinClient.Core/Diagnostics/PacketParser.cs",
+    "winclient/WinClient.Core/Diagnostics/PcapNgReader.cs",
+    "winclient/WinClient.Tests/LeakCaptureTests.cs",
+    "winclient/WinClient.Tests/PcapNgReaderTests.cs",
+    "docs/winclient/泄漏检测说明.md"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/design/**",
+    "docs/plans/**",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.App/**",
+    "winclient/WinClient.Core/Firewall/**",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-BLIND",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~LeakCaptureTests|FullyQualifiedName~PcapNgReaderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "两个测试类全绿,七条新测试真跑到。旧代码证红由派单方手工做。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 5400,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先加 (1)(2) 的新测试。",
+    "照 goal 二改代码。",
+    "改文档。",
+    "BUILD、T-BLIND、TEST 全绿后交活。"
+  ]
+}
