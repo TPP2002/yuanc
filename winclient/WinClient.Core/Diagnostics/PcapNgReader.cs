@@ -8,6 +8,9 @@ public sealed record CapturedPacket(int LinkType, IPAddress? Source, IPAddress? 
 {
     /// <summary>以太网帧的目的网卡地址是本机网卡、源网卡地址不是本机网卡。没给本机网卡地址或没有以太网头时为 false。</summary>
     public bool ToThisPc { get; init; }
+
+    /// <summary>以太网帧的源网卡地址是本机网卡、目的网卡地址不是本机网卡。没给本机网卡地址或没有以太网头时为 false。</summary>
+    public bool FromThisPc { get; init; }
 }
 
 /// <summary>pcapng 读取器:只认 SHB / IDB / EPB / SPB,其余块跳过。</summary>
