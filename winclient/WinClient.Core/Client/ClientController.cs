@@ -59,6 +59,9 @@ public sealed class ClientController : IDisposable
     internal const string KeptWithoutCredentialsMessage = "上次的连接没有断开，但现在找不到登录凭据。断网保护保持，电脑暂时上不了网。请点「断开」恢复原来的网络，重新兑换邀请码后再连接。";
     internal const string PatrolModeMismatchStatus = "代理范围与断网保护记录不一致，本轮没有检查防火墙规则";
     internal static readonly TimeSpan PatrolInterval = TimeSpan.FromSeconds(60);
+    // 隧道网卡或隧道路由坏了先等 5 秒复查一次,还是坏的按掉线处理。
+    internal static readonly TimeSpan TunnelRecheckDelay = TimeSpan.FromSeconds(5);
+    internal const string TunnelBrokenJournal = "巡检：隧道网卡不在线或隧道路由缺失，重启连接内核";
     // 测试可同时记录所有用途；未注入时仍使用原有 delayAsync，不改变调度行为。
     internal Func<TimeSpan, CancellationToken, string, Task>? DelayWithPurposeAsync { get; set; }
     private readonly IExitProbe? exitProbe;
@@ -68,6 +71,7 @@ public sealed class ClientController : IDisposable
     private readonly IAdapterProbe? adapterProbe;
     private readonly IBrowserProcessProbe? browserProbe;
     private readonly IProxySettingsProbe? proxyProbe;
+    private readonly ITunnelHealthProbe? tunnelHealth;
     private readonly Action<EnvironmentReport>? reportSink;
     private readonly IRoutingSettingsStore? routingSettings;
     private readonly string serviceProcessPath;
@@ -152,12 +156,12 @@ public sealed class ClientController : IDisposable
         IRoutingSettingsStore? routingSettings = null, string? serviceProcessPath = null, IAdapterProbe? adapterProbe = null,
         IBrowserProcessProbe? browserProbe = null, INicGuard? nicGuard = null, IConnectionReaper? reaper = null,
         Func<string, AppScope>? scopeResolver = null, IProxySettingsProbe? proxyProbe = null,
-        IAddressChangeSource? addressChanges = null)
+        IAddressChangeSource? addressChanges = null, ITunnelHealthProbe? tunnelHealth = null)
         : this(auth is null ? null : new AuthServerSessionSource(auth, credentials), firewall, tunnel, program, device,
             authEndpoint: authEndpoint, exitProbe: exitProbe, environment: environment, environmentSettings: environmentSettings,
             ipv6Probe: ipv6Probe, reportSink: reportSink, routingSettings: routingSettings, serviceProcessPath: serviceProcessPath, adapterProbe: adapterProbe,
             browserProbe: browserProbe, nicGuard: nicGuard, reaper: reaper, scopeResolver: scopeResolver, proxyProbe: proxyProbe,
-            addressChanges: addressChanges) { }
+            addressChanges: addressChanges, tunnelHealth: tunnelHealth) { }
 
     public ClientController(ISessionSource? sessionSource, IKillSwitch firewall,
         ITunnelTransport tunnel, string program, DeviceInfo device, Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
@@ -167,7 +171,7 @@ public sealed class ClientController : IDisposable
         IRoutingSettingsStore? routingSettings = null, string? serviceProcessPath = null, IAdapterProbe? adapterProbe = null,
         IBrowserProcessProbe? browserProbe = null, INicGuard? nicGuard = null, IConnectionReaper? reaper = null,
         Func<string, AppScope>? scopeResolver = null, IProxySettingsProbe? proxyProbe = null,
-        IAddressChangeSource? addressChanges = null)
+        IAddressChangeSource? addressChanges = null, ITunnelHealthProbe? tunnelHealth = null)
     {
         this.scopeResolver = scopeResolver ?? AppScope.Exact;
         this.nicGuard = nicGuard;
@@ -186,6 +190,7 @@ public sealed class ClientController : IDisposable
         this.adapterProbe = adapterProbe;
         this.browserProbe = browserProbe;
         this.proxyProbe = proxyProbe;
+        this.tunnelHealth = tunnelHealth;
         this.reportSink = reportSink;
         this.routingSettings = routingSettings;
         this.serviceProcessPath = serviceProcessPath ?? Environment.ProcessPath ?? "WinClient.App.exe";
@@ -1054,6 +1059,7 @@ public sealed class ClientController : IDisposable
         finally
         {
             await PatrolNicAsync(); // 防火墙巡检(含规则重建分路)之后再巡检网卡。
+            PatrolTunnel(); // 网卡巡检可能已经停掉隧道;这一步自己看状态。
             JournalPatrol();
             Publish();
             if (!disposed && !patrolLifetime.IsCancellationRequested && ShouldPatrol && ReferenceEquals(cycle, patrolCycle)) SchedulePatrol(cycle);
@@ -1087,6 +1093,26 @@ public sealed class ClientController : IDisposable
 
     /// <summary>巡检里的网卡收紧。</summary>
     private Task PatrolNicAsync() => TightenNicAsync(fromPatrol: true);
+
+    /// <summary>巡检里看一次隧道网卡和隧道路由,坏了就排一次 5 秒复查。</summary>
+    private void PatrolTunnel()
+    {
+        if (tunnelHealth is null || disposed || lifetime.IsCancellationRequested) return;
+        if (machine.State != ConnectionState.Connected) return;
+        if (tunnelHealth.IsIntact() != false) return;
+        // 第一次看到先等 5 秒再看一次,重连中途换网卡那一下不算。
+        Schedule(TunnelRecheckDelay, RecheckTunnelAsync, "隧道复查");
+    }
+
+    /// <summary>5 秒复查:还是坏的按掉线处理,走既有的掉线重连;断网保护不撤。</summary>
+    private async Task RecheckTunnelAsync()
+    {
+        if (tunnelHealth is null || disposed || lifetime.IsCancellationRequested) return;
+        if (machine.State != ConnectionState.Connected) return;
+        if (tunnelHealth.IsIntact() != false) return;
+        WriteJournal(TunnelBrokenJournal);
+        await ExecuteAsync(machine.Handle(new(ConnectionEventKind.TunnelDown)));
+    }
 
     /// <summary>
     /// 读一次网卡:新出现公网 IPv6 的先记后关;出现公网 IPv4 时,隧道可能在跑就停掉、保护保持。
