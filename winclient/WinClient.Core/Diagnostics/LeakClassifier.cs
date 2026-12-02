@@ -36,7 +36,8 @@ public static class LeakClassifier
         {
             total++;
             if (packet.Source is null || packet.Destination is null) { unparsed++; continue; }
-            if (IsTunnel(packet.Source) || IsTunnel(packet.Destination)) { tunnel++; continue; }
+            // 源地址是隧道地址、帧却是从物理网卡发出去的,不算隧道内,照常往下判。
+            if ((IsTunnel(packet.Source) || IsTunnel(packet.Destination)) && !LeftByPhysical(packet)) { tunnel++; continue; }
             var remote = FindLanDnsPeer(packet, context) ?? FindOutboundPeer(packet, context);
             if (remote is null)
             {
@@ -118,6 +119,10 @@ public static class LeakClassifier
     }
 
     private static string Normalize(string path) => path.Replace('/', '\\');
+
+    // 源端在隧道网段、帧却从物理网卡发出、目的端不在隧道网段:这种包按下面的规则判,不算隧道内。
+    private static bool LeftByPhysical(CapturedPacket packet) =>
+        packet.FromThisPc && IsTunnel(packet.Source!) && !IsTunnel(packet.Destination!);
 
     private static bool IsTunnel(IPAddress address)
     {

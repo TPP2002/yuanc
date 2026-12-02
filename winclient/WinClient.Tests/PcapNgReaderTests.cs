@@ -177,6 +177,46 @@ public sealed class PcapNgReaderTests
     }
 
     [Fact]
+    public void ReadsFromThisPcFromEthernetAddresses()
+    {
+        var physical = 0x020000000001UL;
+        // 从本机物理网卡发出:源网卡地址是本机,目的不是。
+        var outgoing = PcapBuilder.Ethernet(PcapBuilder.Ipv4("172.19.0.1", "8.8.8.8", 6, 50000, 443), 0x0800);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x02 }.CopyTo(outgoing, 0);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }.CopyTo(outgoing, 6);
+        // 两端都是本机网卡地址。
+        var both = PcapBuilder.Ethernet(PcapBuilder.Ipv4("172.19.0.1", "8.8.8.8", 6, 50000, 443), 0x0800);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }.CopyTo(both, 0);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }.CopyTo(both, 6);
+        // 带一层 VLAN 的帧,源网卡地址仍是本机。
+        var vlan = PcapBuilder.Ethernet(PcapBuilder.Ipv4("172.19.0.1", "8.8.8.8", 6, 50000, 443), 0x0800, vlan: true);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x02 }.CopyTo(vlan, 0);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }.CopyTo(vlan, 6);
+        // 进来的包:目的网卡地址是本机,源不是。
+        var incoming = PcapBuilder.Ethernet(PcapBuilder.Ipv4("74.125.250.129", "192.168.1.5", 6, 443, 50100), 0x0800);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }.CopyTo(incoming, 0);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x02 }.CopyTo(incoming, 6);
+        var bare = PcapBuilder.Ipv4("172.19.0.1", "8.8.8.8", 6, 50000, 443);
+        var file = PcapBuilder.File(PcapBuilder.Shb(), PcapBuilder.Idb(1),
+            PcapBuilder.Epb(outgoing), PcapBuilder.Epb(both), PcapBuilder.Epb(vlan),
+            PcapBuilder.Epb(incoming), PcapBuilder.Epb(bare));
+        var known = PcapNgReader.Read(new MemoryStream(file), new HashSet<ulong> { physical }).ToList();
+
+        Assert.True(known[0].FromThisPc);
+        Assert.False(known[1].FromThisPc);
+        Assert.True(known[2].FromThisPc);
+        Assert.False(known[3].FromThisPc);
+        Assert.False(known[4].FromThisPc);
+        // 没给本机网卡地址时两个方向都是 false。
+        var unknown = PcapNgReader.Read(new MemoryStream(file)).ToList();
+        Assert.All(unknown, packet => Assert.False(packet.FromThisPc));
+        // 源与目的都是本机时不算 ToThisPc,也从不与 FromThisPc 同时为 true。
+        Assert.All(known, packet => Assert.False(packet.ToThisPc && packet.FromThisPc));
+        Assert.False(known[1].ToThisPc);
+        Assert.True(known[3].ToThisPc);
+    }
+
+    [Fact]
     public void HandlesBigEndianSectionHeader()
     {
         var file = PcapBuilder.File(PcapBuilder.Shb(true), PcapBuilder.Idb(1, true),

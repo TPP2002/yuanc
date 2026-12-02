@@ -42,12 +42,21 @@ internal static class PacketParser
             _ => null
         };
         if (parsed is null) return unparsed;
-        return ethernet && localMacs is not null && IsToThisPc(data, localMacs) ? parsed with { ToThisPc = true } : parsed;
+        if (!ethernet || localMacs is null) return parsed;
+        var (toThisPc, fromThisPc) = Direction(data, localMacs);
+        return toThisPc || fromThisPc ? parsed with { ToThisPc = toThisPc, FromThisPc = fromThisPc } : parsed;
     }
 
-    // 帧的第 0~5 字节是目的网卡地址,第 6~11 字节是源网卡地址。
-    private static bool IsToThisPc(ReadOnlySpan<byte> frame, IReadOnlySet<ulong> localMacs) =>
-        localMacs.Contains(Mac(frame)) && !localMacs.Contains(Mac(frame[6..]));
+    // 帧的第 0~5 字节是目的网卡地址,第 6~11 字节是源网卡地址;两个地址各取一次,方向各判一次。
+    private static (bool ToThisPc, bool FromThisPc) Direction(ReadOnlySpan<byte> frame, IReadOnlySet<ulong> localMacs)
+    {
+        var toLocal = IsLocalMac(frame, localMacs);
+        var fromLocal = IsLocalMac(frame[6..], localMacs);
+        return (toLocal && !fromLocal, fromLocal && !toLocal);
+    }
+
+    private static bool IsLocalMac(ReadOnlySpan<byte> bytes, IReadOnlySet<ulong> localMacs) =>
+        localMacs.Contains(Mac(bytes));
 
     // 网卡地址按大端拼成 ulong。
     private static ulong Mac(ReadOnlySpan<byte> bytes)

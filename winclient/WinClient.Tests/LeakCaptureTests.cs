@@ -44,6 +44,76 @@ public sealed class LeakCaptureTests
     }
 
     [Fact]
+    public void TunnelSourceLeavingPhysicalIsSuspicious()
+    {
+        // 源地址是隧道地址,帧却是从物理网卡发出去的,是真泄漏。
+        var verdict = LeakClassifier.Classify(
+        [
+            Tcp("172.19.0.1", "8.8.8.8", 50000, 443) with { FromThisPc = true },
+            Tcp("172.19.0.1", "8.8.8.8", 50000, 443) with { FromThisPc = true }
+        ], Context(), _ => null);
+        var flow = Assert.Single(verdict.Suspicious);
+        Assert.Equal("TCP", flow.Protocol);
+        Assert.Equal("8.8.8.8", flow.Remote);
+        Assert.Equal(443, flow.RemotePort);
+        Assert.Equal(2, flow.Count);
+        Assert.Equal(0, verdict.Tunnel);
+        Assert.Equal(1, LeakClassifier.ExitCode(verdict, false));
+        Assert.DoesNotContain("172.19.0.1", JsonSerializer.Serialize(verdict));
+    }
+
+    [Fact]
+    public void TunnelSourceWithoutEthernetStaysTunnel()
+    {
+        // 没有以太网头,分不出是不是从物理网卡发出,照旧算隧道内。
+        var verdict = LeakClassifier.Classify(
+        [
+            Tcp("172.19.0.1", "8.8.8.8", 50000, 443),
+            Tcp("172.19.0.1", "8.8.8.8", 50000, 443)
+        ], Context(), _ => null);
+        Assert.Empty(verdict.Suspicious);
+        Assert.Equal(2, verdict.Tunnel);
+        Assert.Equal(0, LeakClassifier.ExitCode(verdict, false));
+    }
+
+    [Fact]
+    public void TunnelV6SourceLeavingPhysicalIsSuspicious()
+    {
+        var verdict = LeakClassifier.Classify(
+        [
+            Udp("fdfe:dcba:9876::1", "2606:4700::1111", 50000, 443) with { FromThisPc = true }
+        ], Context(), _ => null);
+        var flow = Assert.Single(verdict.Suspicious);
+        Assert.Equal("2606:4700::1111", flow.Remote);
+        Assert.Equal(0, verdict.Tunnel);
+        Assert.Equal(1, LeakClassifier.ExitCode(verdict, false));
+    }
+
+    [Fact]
+    public void TunnelToTunnelStaysTunnel()
+    {
+        // 两端都在隧道网段,目的端也是隧道地址,仍是隧道内。
+        var verdict = LeakClassifier.Classify(
+        [
+            Tcp("172.19.0.1", "172.19.0.2", 50000, 443) with { FromThisPc = true }
+        ], Context(), _ => null);
+        Assert.Equal(1, verdict.Tunnel);
+        Assert.Empty(verdict.Suspicious);
+    }
+
+    [Fact]
+    public void TunnelSourceToNodeLeavingPhysicalIsAllowed()
+    {
+        // 从物理网卡发给节点的不算泄漏,照常按节点放行。
+        var verdict = LeakClassifier.Classify(
+        [
+            Tcp("172.19.0.1", NodeIp.ToString(), 50000, 443) with { FromThisPc = true }
+        ], Context(), _ => null);
+        Assert.Empty(verdict.Suspicious);
+        Assert.Equal(0, verdict.Tunnel);
+    }
+
+    [Fact]
     public void TunnelAndLanAndNodeTrafficIsAllowed()
     {
         var verdict = LeakClassifier.Classify(
@@ -169,6 +239,28 @@ public sealed class LeakCaptureTests
             () => new HashSet<IPAddress> { Local }, NoDelay, () => new HashSet<ulong>())
             .RunAsync(Options(dir.Path), CancellationToken.None);
         Assert.Equal(1, unknown.ExitCode);
+    }
+
+    [Fact]
+    public async Task CaptureReportsTunnelSourceOnPhysical()
+    {
+        using var dir = new TempDirectory();
+        var frame = PcapBuilder.Ethernet(PcapBuilder.Ipv4("172.19.0.1", "8.8.8.8", 6, 50000, 443), 0x0800);
+        // 源网卡地址是本机、目的不是;直接改帧头,不动 PcapBuilder。
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x02 }.CopyTo(frame, 0);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }.CopyTo(frame, 6);
+        // 同一个文件里再放一个同样内容的裸 IP 包,它没有以太网头,仍算隧道内。
+        var bare = PcapBuilder.Ipv4("172.19.0.1", "8.8.8.8", 6, 50000, 443);
+        var runner = new FakeRunner { Pcap = Pcap(frame, bare) };
+        var result = await new LeakCapture(runner, new FakeTcp([]), new FakeUdp([]),
+            () => new HashSet<IPAddress> { Local }, NoDelay, () => new HashSet<ulong> { 0x020000000001UL })
+            .RunAsync(Options(dir.Path), CancellationToken.None);
+        Assert.Equal(1, result.ExitCode);
+        var flow = Assert.Single(result.Verdict!.Suspicious);
+        Assert.Equal("8.8.8.8", flow.Remote);
+        Assert.Equal(443, flow.RemotePort);
+        Assert.Equal(1, flow.Count);
+        Assert.Equal(1, result.Verdict.Tunnel);
     }
 
     [Fact]
