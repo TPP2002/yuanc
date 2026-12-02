@@ -14,7 +14,10 @@ public interface ITcpTable
     bool Reset(TcpEntry entry);
 }
 
-public sealed record ReapPolicy(bool AppsMode, IReadOnlyList<string> Apps, string KernelPath, IReadOnlyList<IPAddress> NodeIps, AuthEndpoint? Auth);
+public sealed record ReapPolicy(bool AppsMode, IReadOnlyList<string> Apps, string KernelPath, IReadOnlyList<IPAddress> NodeIps, AuthEndpoint? Auth)
+{
+    public bool IncludeTunnel { get; init; }
+}
 
 public sealed record ReapReport(int Reset, int Failed, int Remaining);
 
@@ -35,7 +38,7 @@ public static class StaleConnectionPlanner
     {
         if (IgnoredStates.Contains(entry.State)) return false;
         if (entry.Local.AddressFamily != AddressFamily.InterNetwork || entry.Remote.AddressFamily != AddressFamily.InterNetwork) return false;
-        if (IsLocalExempt(entry.Local)) return false;
+        if (IsLocalExempt(entry.Local, policy.IncludeTunnel)) return false;
         if (!PublicAddress.IsPublic(entry.Remote)) return false;
         var path = entry.ProcessPath;
         if (path is not null && SamePath(path, policy.KernelPath) && policy.NodeIps.Contains(entry.Remote)) return false;
@@ -46,12 +49,12 @@ public static class StaleConnectionPlanner
     }
 
     // 本机源地址 0.0.0.0、回环 127.0.0.0/8 与隧道网段 172.19.0.0/30 上的连接不在隧道外。
-    private static bool IsLocalExempt(IPAddress local)
+    private static bool IsLocalExempt(IPAddress local, bool includeTunnel)
     {
         var b = local.GetAddressBytes();
         if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0) return true;
         if (b[0] == 127) return true;
-        return b[0] == 172 && b[1] == 19 && b[2] == 0 && b[3] <= 3;
+        return !includeTunnel && b[0] == 172 && b[1] == 19 && b[2] == 0 && b[3] <= 3;
     }
 
     private static bool SamePath(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);

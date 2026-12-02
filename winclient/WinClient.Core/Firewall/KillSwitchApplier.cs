@@ -13,6 +13,7 @@ public sealed record PatrolReport(IReadOnlyList<string> Reenforced, IReadOnlyLis
 
 public interface IKillSwitch
 {
+    void ExtendApps(IReadOnlyList<string> programs) { }
     Task ApplyAppsAsync(IReadOnlyList<string> programs) => throw new InvalidOperationException("当前断网保护不支持仅指定程序模式。");
     Task ApplyAppsAsync(IReadOnlyList<string> programs, IReadOnlyList<string> filterPrograms) => ApplyAppsAsync(programs);
     Task<PatrolReport> PatrolAsync(IReadOnlyList<string> expectedRules, bool enforceDefaultBlock) => PatrolAsync(expectedRules);
@@ -58,6 +59,10 @@ public sealed class KillSwitchApplier : IKillSwitch
     private readonly string routeOffPath;
     private bool routesApplied;
     private IReadOnlyList<WfpFilterSpec>? wfpPolicy;
+    private readonly object wfpSync = new();
+    private IReadOnlyList<string>? appsPrograms;
+    private readonly HashSet<string> appsExtra = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> installedExtra = new(StringComparer.OrdinalIgnoreCase);
     private AuthEndpoint? lastAuth;
     private readonly SemaphoreSlim gate = new(1, 1);
     public string StatePath { get; }
@@ -158,7 +163,7 @@ public sealed class KillSwitchApplier : IKillSwitch
                 try
                 {
                     // 过滤层里本来有本项目的过滤器才重装;内核路径、节点地址和端口照记录里的两条节点放行。
-                    if (wfp.ListFilterNames().Count > 0)
+                    lock (wfpSync) if (wfp.ListFilterNames().Count > 0)
                     {
                         var policy = WfpPlanner.PlanGlobal(node.Ips, node.Program, node.Hy2Port, node.RealityPort, auth);
                         wfp.Install(policy);
@@ -180,7 +185,28 @@ public sealed class KillSwitchApplier : IKillSwitch
 
     /// <summary>防火墙规则按用户所选程序;过滤层按连带范围内的全部程序文件(filterPrograms)。</summary>
     public Task ApplyAppsAsync(IReadOnlyList<string> programs, IReadOnlyList<string> filterPrograms) =>
-        ExecuteAsync(KillSwitchPlanner.PlanApps(programs), () => WfpPlanner.PlanApps(filterPrograms), rememberAuth: true, phase: "套用指定程序");
+        ExecuteAsync(KillSwitchPlanner.PlanApps(programs), () =>
+        {
+            appsPrograms = filterPrograms.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var combined = appsPrograms.Concat(appsExtra.Except(appsPrograms, StringComparer.OrdinalIgnoreCase)
+                .Take(Math.Max(0, 2080 - appsPrograms.Count))).ToArray();
+            return WfpPlanner.PlanApps(combined);
+        }, rememberAuth: true, phase: "套用指定程序", appsMode: true);
+
+    public void ExtendApps(IReadOnlyList<string> programs)
+    {
+        lock (wfpSync)
+        {
+            appsExtra.UnionWith(programs);
+            if (wfp is null || File.Exists(wfpOffPath) || appsPrograms is null) return;
+            var extra = appsExtra.Except(appsPrograms, StringComparer.OrdinalIgnoreCase).Take(Math.Max(0, 2080 - appsPrograms.Count)).ToArray();
+            if (installedExtra.SetEquals(extra)) return;
+            var policy = WfpPlanner.PlanApps(appsPrograms.Concat(extra).ToArray());
+            wfp.Install(policy);
+            wfpPolicy = policy;
+            installedExtra.Clear(); installedExtra.UnionWith(extra);
+        }
+    }
     public Task<PatrolReport> PatrolAsync(IReadOnlyList<string> expectedRules) => PatrolAsync(expectedRules, true);
 
     public Task<PatrolReport> PatrolAsync(IReadOnlyList<string> expectedRules, bool enforceDefaultBlock)
@@ -193,7 +219,7 @@ public sealed class KillSwitchApplier : IKillSwitch
         {
             var wfpFailed = false;
             var wfpRebuilt = false;
-            if (wfp is not null && !File.Exists(wfpOffPath) && wfpPolicy is not null)
+            lock (wfpSync) if (wfp is not null && !File.Exists(wfpOffPath) && wfpPolicy is not null)
             {
                 try
                 {
@@ -338,25 +364,34 @@ public sealed class KillSwitchApplier : IKillSwitch
     // 仅在既有 gate 内调用。移除失败不遮蔽先前的防火墙异常。
     private bool RemoveWfp()
     {
+        lock (wfpSync)
+        {
         try
         {
             wfp?.Remove();
             if (wfp is not null) WriteLog("过滤层移除：成功");
             wfpPolicy = null;
+            appsPrograms = null; appsExtra.Clear(); installedExtra.Clear();
             lastAuth = null;
             return true;
         }
         catch (WfpException) { WriteLog("过滤层移除：失败"); return false; }
+        }
     }
 
-    private bool InstallWfp(Func<IReadOnlyList<WfpFilterSpec>> createPolicy, bool rememberAuth, AuthEndpoint? auth)
+    private bool InstallWfp(Func<IReadOnlyList<WfpFilterSpec>> createPolicy, bool rememberAuth, AuthEndpoint? auth, bool appsMode)
     {
+        lock (wfpSync)
+        {
         if (wfp is null) return true;
-        var policy = createPolicy(); // 参数错误不能被吞掉，也不能执行脚本。
+        var previousApps = appsPrograms;
+        IReadOnlyList<WfpFilterSpec> policy;
+        try { policy = createPolicy(); } // 参数错误不能被吞掉，也不能执行脚本。
+        catch { appsPrograms = previousApps; throw; }
         if (rememberAuth) lastAuth = auth;
         if (File.Exists(wfpOffPath))
         {
-            try { wfp.Remove(); wfpPolicy = null; }
+            try { wfp.Remove(); wfpPolicy = null; if (!appsMode) { appsPrograms = null; installedExtra.Clear(); } }
             catch (WfpException) { /* 显式关闭时清理旧过滤器，但不报告 WFP 安装错误。 */ }
             return true;
         }
@@ -364,21 +399,24 @@ public sealed class KillSwitchApplier : IKillSwitch
         {
             wfp.Install(policy);
             wfpPolicy = policy;
+            if (!appsMode) { appsPrograms = null; installedExtra.Clear(); }
+            else { installedExtra.Clear(); installedExtra.UnionWith(appsExtra.Except(appsPrograms!, StringComparer.OrdinalIgnoreCase).Take(Math.Max(0, 2080 - appsPrograms!.Count))); }
             WriteLog("过滤层安装：成功");
             return true;
         }
-        catch (WfpException) { WriteLog("过滤层安装：失败"); return false; }
+        catch (WfpException) { appsPrograms = previousApps; WriteLog("过滤层安装：失败"); return false; }
+        }
     }
 
     private async Task<string> ExecuteAsync(IReadOnlyList<FirewallAction> actions,
         Func<IReadOnlyList<WfpFilterSpec>>? createPolicy = null, bool rememberAuth = false, AuthEndpoint? auth = null,
-        bool remove = false, bool installRoutes = false, string phase = "")
+        bool remove = false, bool installRoutes = false, string phase = "", bool appsMode = false)
     {
         await gate.WaitAsync().ConfigureAwait(false);
         try
         {
             if (remove) LastRemoveWarning = null;
-            var installed = createPolicy is null || InstallWfp(createPolicy, rememberAuth, auth);
+            var installed = createPolicy is null || InstallWfp(createPolicy, rememberAuth, auth, appsMode);
             var removed = true;
             var routesRemoved = true;
             var output = "";

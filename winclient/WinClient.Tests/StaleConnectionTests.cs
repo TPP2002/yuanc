@@ -8,6 +8,13 @@ namespace WinClient.Tests;
 
 public sealed class StaleConnectionTests
 {
+    [Fact]
+    public void TunnelConnectionsAreIncludedOnlyWhenRequested()
+    {
+        var entries = new[] { Entry(local: "172.19.0.1"), Entry(local: "127.0.0.1"), Entry(local: "0.0.0.0") };
+        Assert.Empty(StaleConnectionPlanner.Select(entries, Policy(true, Chrome)));
+        Assert.Equal(new[] { entries[0] }, StaleConnectionPlanner.Select(entries, Policy(true, Chrome) with { IncludeTunnel = true }));
+    }
     private const string Kernel = @"C:\Program Files\YuanC\sing-box.exe";
     private const string Service = @"C:\Program Files\YuanC\WinClient.App.exe";
     private const string Chrome = @"C:\Program Files\Google\Chrome\Application\chrome.exe";

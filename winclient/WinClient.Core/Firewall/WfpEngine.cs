@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
 using static WinClient.Core.Firewall.WfpNative;
 
 namespace WinClient.Core.Firewall;
@@ -23,6 +24,21 @@ public sealed class WfpException : Exception
 [SupportedOSPlatform("windows")]
 public sealed class WfpEngine(Guid providerKey, Guid sublayerKey, string displayName, bool persistent) : IWfpEngine
 {
+    internal static string? DeviceAppId(string path, Func<string, string?> device)
+    {
+        if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\') return null;
+        var prefix = device(path[..2]);
+        return string.IsNullOrEmpty(prefix) ? null : (prefix + path[2..]).ToLowerInvariant();
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint QueryDosDevice(string deviceName, StringBuilder targetPath, int max);
+
+    private static string? ResolveDevice(string drive)
+    {
+        var value = new StringBuilder(32767);
+        return QueryDosDevice(drive, value, value.Capacity) == 0 ? null : value.ToString();
+    }
     public static readonly Guid ProductionProviderKey = new("49ba4101-50c7-486e-80d0-979345e10a22");
     public static readonly Guid ProductionSublayerKey = new("ffef6964-a2ff-45c3-a939-f39ac090e98e");
     public static IWfpEngine? CreateProduction() => OperatingSystem.IsWindows()
@@ -286,6 +302,13 @@ public sealed class WfpEngine(Guid providerKey, Guid sublayerKey, string display
         {
             var result = FwpmGetAppIdFromFileName0(path, out var pointer);
             if (pointer != IntPtr.Zero) appIds.Add(pointer);
+            if (result is 2 or 3 && DeviceAppId(path, ResolveDevice) is { } devicePath)
+            {
+                var bytes = Encoding.Unicode.GetBytes(devicePath + "\0");
+                var data = Allocate(bytes.Length);
+                Marshal.Copy(bytes, 0, data, bytes.Length);
+                return Struct(new FWP_BYTE_BLOB { size = (uint)bytes.Length, data = data });
+            }
             Check(result, nameof(FwpmGetAppIdFromFileName0));
             return pointer;
         }

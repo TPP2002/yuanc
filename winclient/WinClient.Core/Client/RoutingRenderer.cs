@@ -22,7 +22,7 @@ public static class RoutingRenderer
     }
 
     public static JsonElement Render(JsonElement configuration, RoutingPolicy routing, string serviceProcessPath, AuthEndpoint? auth = null,
-        IReadOnlyList<string>? appPatterns = null)
+        IReadOnlyList<string>? appPatterns = null, string? learnedRuleSetPath = null)
     {
         if (routing.Mode == RoutingMode.Global && auth is null) return configuration;
         var root = JsonNode.Parse(configuration.GetRawText()) as JsonObject
@@ -49,6 +49,13 @@ public static class RoutingRenderer
             rules.Add(AuthDirectRule(serviceProcessPath, auth));
         rules.Add(new JsonObject { ["process_path_regex"] = Strings(patterns), ["ip_version"] = 6, ["action"] = "reject" });
         rules.Add(new JsonObject { ["process_path_regex"] = Strings(patterns), ["outbound"] = "proxy" });
+        if (learnedRuleSetPath is not null)
+        {
+            rules.Add(new JsonObject { ["rule_set"] = Strings(["apps-learned"]), ["ip_version"] = 6, ["action"] = "reject" });
+            rules.Add(new JsonObject { ["rule_set"] = Strings(["apps-learned"]), ["outbound"] = "proxy" });
+            if (route["rule_set"] is not JsonArray ruleSets) { ruleSets = new JsonArray(); route["rule_set"] = ruleSets; }
+            ruleSets.Add(new JsonObject { ["type"] = "local", ["tag"] = "apps-learned", ["format"] = "source", ["path"] = learnedRuleSetPath });
+        }
         // 失败即关:认得出归属的名单外程序直连;认不出归属的连接(无进程信息)落到最后一条,一律拒绝。
         rules.Add(new JsonObject { ["process_path_regex"] = Strings(["(?i)^.+$"]), ["outbound"] = "direct" });
         rules.Add(new JsonObject { ["action"] = "reject" });

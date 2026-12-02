@@ -10,6 +10,38 @@ namespace WinClient.Tests;
 
 public sealed class RoutingTests
 {
+    [Fact]
+    public void LearnedRuleSetIsInsertedAfterAppsAndBeforeDirect()
+    {
+        var input = LocalConfigRenderer.Render(TestData.Node());
+        var old = RoutingRenderer.Render(input, Apps, Service);
+        Assert.Equal(old.GetRawText(), RoutingRenderer.Render(input, Apps, Service, learnedRuleSetPath: null).GetRawText());
+        var rendered = RoutingRenderer.Render(input, Apps, Service, learnedRuleSetPath: @"C:\run\apps-learned.json");
+        var route = rendered.GetProperty("route");
+        var rules = route.GetProperty("rules").EnumerateArray().ToArray();
+        var learned = Array.FindIndex(rules, rule => rule.TryGetProperty("rule_set", out _));
+        Assert.True(learned >= 2);
+        Assert.Equal("{\"rule_set\":[\"apps-learned\"],\"ip_version\":6,\"action\":\"reject\"}", rules[learned].GetRawText());
+        Assert.Equal("{\"rule_set\":[\"apps-learned\"],\"outbound\":\"proxy\"}", rules[learned + 1].GetRawText());
+        Assert.Equal("direct", rules[learned + 2].GetProperty("outbound").GetString());
+        Assert.Equal(@"C:\run\apps-learned.json", route.GetProperty("rule_set")[0].GetProperty("path").GetString());
+        Assert.Equal("{\"type\":\"local\",\"tag\":\"apps-learned\",\"format\":\"source\",\"path\":\"C:\\\\run\\\\apps-learned.json\"}", route.GetProperty("rule_set")[0].GetRawText());
+    }
+    [Fact]
+    public void ChildrenDefaultsAndFalseRoundTrip()
+    {
+        using var temp = new TempDirectory();
+        var store = new RoutingSettingsStore(temp.Path);
+        Assert.True(store.Read().IncludeChildren);
+        store.Write(Apps);
+        var path = Path.Combine(temp.Path, "routing.json");
+        var original = File.ReadAllText(path);
+        store.Write(RoutingPolicy.Create("apps", [Chrome], false));
+        Assert.False(store.Read().IncludeChildren);
+        Assert.Equal(original[..^1] + ",\"children\":false}", File.ReadAllText(path));
+        File.WriteAllText(path, "{\"mode\":\"apps\",\"apps\":[],\"children\":0}");
+        Assert.Equal(RoutingMode.Global, store.Read().Mode);
+    }
     internal const string Chrome = @"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe";
     internal const string Service = @"C:\Program Files\YuanC\WinClient.App.exe";
     internal static RoutingPolicy Apps => RoutingPolicy.Create("apps", [Chrome]);
