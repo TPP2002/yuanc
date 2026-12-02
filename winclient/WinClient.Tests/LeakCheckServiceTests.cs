@@ -21,6 +21,19 @@ public sealed class LeakCheckServiceTests
     }
 
     [Fact]
+    public void UiTextShowsInboundCount()
+    {
+        var options = Options();
+        var result = new LeakCheckResult(0, null, new LeakVerdict(1234, 1000, 200, 2, []) { Inbound = 5 });
+        var text = LeakReportFormatter.UiText(options, result, @"C:\out\leak-report.json", Started);
+        var lines = text.Split('\n');
+        Assert.Equal("未发现可疑流量。", lines[0]);
+        Assert.Contains("另有 5 个包是对方发来的，不算可疑。", lines);
+        var json = LeakReportFormatter.Json(Started, options, result);
+        Assert.Contains("\"inbound\": 5", json);
+    }
+
+    [Fact]
     public void UiTextSuspiciousListsProgramFileNames()
     {
         var text = LeakReportFormatter.UiText(Options(),

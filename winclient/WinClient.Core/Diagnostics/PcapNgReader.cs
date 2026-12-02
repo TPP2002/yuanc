@@ -4,7 +4,11 @@ using System.Net;
 namespace WinClient.Core.Diagnostics;
 
 /// <summary>抓到的一个包。解析不了时 Source / Destination 为 null。</summary>
-public sealed record CapturedPacket(int LinkType, IPAddress? Source, IPAddress? Destination, string Protocol, int SourcePort, int DestinationPort);
+public sealed record CapturedPacket(int LinkType, IPAddress? Source, IPAddress? Destination, string Protocol, int SourcePort, int DestinationPort)
+{
+    /// <summary>以太网帧的目的网卡地址是本机网卡、源网卡地址不是本机网卡。没给本机网卡地址或没有以太网头时为 false。</summary>
+    public bool ToThisPc { get; init; }
+}
 
 /// <summary>pcapng 读取器:只认 SHB / IDB / EPB / SPB,其余块跳过。</summary>
 public static class PcapNgReader
@@ -16,7 +20,7 @@ public static class PcapNgReader
     private const uint EnhancedPacket = 6;
     private const uint MaxBlock = 256 * 1024 * 1024;
 
-    public static IEnumerable<CapturedPacket> Read(Stream stream)
+    public static IEnumerable<CapturedPacket> Read(Stream stream, IReadOnlySet<ulong>? localMacs = null)
     {
         ArgumentNullException.ThrowIfNull(stream);
         var links = new List<int>();
@@ -59,13 +63,13 @@ public static class PcapNgReader
                     var caplen = ReadU32(body.AsSpan(12), bigEndian);
                     if (caplen > body.Length - 20) throw new InvalidDataException(BadFormat);
                     var iface = ReadU32(body, bigEndian);
-                    yield return PacketParser.Parse(iface < links.Count ? links[(int)iface] : 0, body.AsSpan(20, (int)caplen));
+                    yield return PacketParser.Parse(iface < links.Count ? links[(int)iface] : 0, body.AsSpan(20, (int)caplen), localMacs);
                     break;
                 case SimplePacket:
                     if (body.Length < 4) throw new InvalidDataException(BadFormat);
                     var original = ReadU32(body, bigEndian);
                     var size = (int)Math.Min(original, (uint)(body.Length - 4));
-                    yield return PacketParser.Parse(links.Count > 0 ? links[0] : 0, body.AsSpan(4, size));
+                    yield return PacketParser.Parse(links.Count > 0 ? links[0] : 0, body.AsSpan(4, size), localMacs);
                     break;
             }
         }

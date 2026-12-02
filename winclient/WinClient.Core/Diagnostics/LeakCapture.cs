@@ -21,12 +21,14 @@ public sealed record LeakCheckResult(int ExitCode, string? Reason, LeakVerdict? 
 
 /// <summary>编排一次检测:pktmon 只抓网卡 → 转 pcapng → 解析 → 按连接表归属归类。不输出任何本机网卡地址。</summary>
 public sealed class LeakCapture(ICommandRunner runner, ITcpTable tcp, IUdpTable udp,
-    Func<IReadOnlySet<IPAddress>?>? localAddresses = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    Func<IReadOnlySet<IPAddress>?>? localAddresses = null, Func<TimeSpan, CancellationToken, Task>? delay = null,
+    Func<IReadOnlySet<ulong>>? localMacs = null)
 {
     public const string NodeMissing = "未找到隧道内核的连接，请先连接，或用 --node 指定节点地址";
     public const string RunningMarker = "capture.running";
     private readonly Func<TimeSpan, CancellationToken, Task> wait = delay ?? ((span, cancel) => Task.Delay(span, cancel));
     private readonly Func<IReadOnlySet<IPAddress>?> locals = localAddresses ?? SystemLocalAddresses;
+    private readonly Func<IReadOnlySet<ulong>> macs = localMacs ?? SystemLocalMacs;
 
     public async Task<LeakCheckResult> RunAsync(LeakCheckOptions options, CancellationToken token)
     {
@@ -34,6 +36,8 @@ public sealed class LeakCapture(ICommandRunner runner, ITcpTable tcp, IUdpTable 
         if (nodes is null) return Unable(options.Node is { Length: > 0 } ? "节点地址不是有效的 IPv4 地址" : NodeMissing);
         var local = locals();
         if (local is null) return Unable("无法读取本机网卡信息");
+        // 开始抓包之前取一次本机网卡地址,只用来判方向,不进任何输出。
+        var localMacs = macs();
         Directory.CreateDirectory(options.OutputDirectory);
         var etl = Path.Combine(options.OutputDirectory, "capture.etl");
         var pcap = Path.Combine(options.OutputDirectory, "capture.pcapng");
@@ -55,7 +59,7 @@ public sealed class LeakCapture(ICommandRunner runner, ITcpTable tcp, IUdpTable 
             started = false;
             if (await Step(["stop"], CancellationToken.None) is { } stopFailed) return Unable(stopFailed);
             if (await Step(["etl2pcap", etl, "--out", pcap], token) is { } convertFailed) return Unable(convertFailed);
-            return Analyze(options, pcap, local, nodes, sampler);
+            return Analyze(options, pcap, local, localMacs, nodes, sampler);
         }
         finally
         {
@@ -89,7 +93,7 @@ public sealed class LeakCapture(ICommandRunner runner, ITcpTable tcp, IUdpTable 
     }
 
     private static LeakCheckResult Analyze(LeakCheckOptions options, string pcap, IReadOnlySet<IPAddress> local,
-        IReadOnlySet<IPAddress> nodes, ConnectionOwnerSampler sampler)
+        IReadOnlySet<ulong> localMacs, IReadOnlySet<IPAddress> nodes, ConnectionOwnerSampler sampler)
     {
         try
         {
@@ -99,7 +103,7 @@ public sealed class LeakCapture(ICommandRunner runner, ITcpTable tcp, IUdpTable 
             {
                 AppPatterns = options.AppPatterns
             };
-            var verdict = LeakClassifier.Classify(PcapNgReader.Read(stream), context, sampler.Owner);
+            var verdict = LeakClassifier.Classify(PcapNgReader.Read(stream, localMacs), context, sampler.Owner);
             return new(LeakClassifier.ExitCode(verdict, options.AppsMode), null, verdict);
         }
         catch (InvalidDataException) { return Unable("抓包文件格式不正确"); }
@@ -167,6 +171,26 @@ public sealed class LeakCapture(ICommandRunner runner, ITcpTable tcp, IUdpTable 
             var text = address.Address.Split('%')[0];
             if (IPAddress.TryParse(text, out var ip)) set.Add(ip);
         }
+        return set;
+    }
+
+    // 本机网卡地址,只用来判断以太网帧是不是发给本机的,不进报告、摘要、日志、异常。
+    private static IReadOnlySet<ulong> SystemLocalMacs()
+    {
+        var set = new HashSet<ulong>();
+        try
+        {
+            foreach (var adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                var bytes = adapter.GetPhysicalAddress().GetAddressBytes();
+                if (bytes.Length != 6) continue;
+                ulong value = 0;
+                foreach (var b in bytes) value = (value << 8) | b;
+                if (value == 0) continue;
+                set.Add(value);
+            }
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException) { return new HashSet<ulong>(); }
         return set;
     }
 }

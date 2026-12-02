@@ -5,10 +5,12 @@ namespace WinClient.Core.Diagnostics;
 /// <summary>把链路层帧解析成 <see cref="CapturedPacket"/>:以太网(含一层 VLAN)与裸 IPv4 / IPv6。</summary>
 internal static class PacketParser
 {
-    public static CapturedPacket Parse(int linkType, ReadOnlySpan<byte> data)
+    public static CapturedPacket Parse(int linkType, ReadOnlySpan<byte> data, IReadOnlySet<ulong>? localMacs = null)
     {
         var unparsed = new CapturedPacket(linkType, null, null, "OTHER", 0, 0);
         ReadOnlySpan<byte> ip;
+        // 只有真的走了以太网头的包才谈得上方向;裸 IP 与 101 / 228 / 229 都没有网卡地址。
+        var ethernet = false;
         switch (linkType)
         {
             case 1:
@@ -24,6 +26,7 @@ internal static class PacketParser
                 }
                 if (etherType is not (0x0800 or 0x86DD)) return unparsed;
                 ip = data[offset..];
+                ethernet = true;
                 break;
             case 101 or 228 or 229:
                 ip = data;
@@ -32,12 +35,26 @@ internal static class PacketParser
                 return unparsed;
         }
         if (ip.Length < 1) return unparsed;
-        return (ip[0] >> 4) switch
+        var parsed = (ip[0] >> 4) switch
         {
-            4 => ParseV4(linkType, ip) ?? unparsed,
-            6 => ParseV6(linkType, ip) ?? unparsed,
-            _ => unparsed
+            4 => ParseV4(linkType, ip),
+            6 => ParseV6(linkType, ip),
+            _ => null
         };
+        if (parsed is null) return unparsed;
+        return ethernet && localMacs is not null && IsToThisPc(data, localMacs) ? parsed with { ToThisPc = true } : parsed;
+    }
+
+    // 帧的第 0~5 字节是目的网卡地址,第 6~11 字节是源网卡地址。
+    private static bool IsToThisPc(ReadOnlySpan<byte> frame, IReadOnlySet<ulong> localMacs) =>
+        localMacs.Contains(Mac(frame)) && !localMacs.Contains(Mac(frame[6..]));
+
+    // 网卡地址按大端拼成 ulong。
+    private static ulong Mac(ReadOnlySpan<byte> bytes)
+    {
+        ulong value = 0;
+        foreach (var b in bytes[..6]) value = (value << 8) | b;
+        return value;
     }
 
     // 隧道这类三层网卡交出的包没有以太网头,系统抓包仍标成以太网。
