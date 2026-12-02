@@ -12,6 +12,7 @@ public sealed class ChildProgramTracker(IReadOnlyList<AppScope> scopes, string w
 {
     private sealed record Tracked(string By, long? GoneTicks);
     private readonly Dictionary<(int, long), Tracked> tracked = [];
+    private readonly (string Selected, Regex Pattern)[] roots = scopes.Select(s => (s.Selected, new Regex(s.Pattern, RegexOptions.CultureInvariant))).ToArray();
     private static readonly HashSet<string> Hosts = new(StringComparer.OrdinalIgnoreCase)
     { "svchost.exe", "services.exe", "lsass.exe", "csrss.exe", "smss.exe", "wininit.exe", "winlogon.exe", "explorer.exe", "dwm.exe", "sihost.exe", "RuntimeBroker.exe", "taskhostw.exe", "spoolsv.exe", "SearchHost.exe", "SearchIndexer.exe", "StartMenuExperienceHost.exe", "ShellExperienceHost.exe", "ctfmon.exe", "fontdrvhost.exe", "conhost.exe", "dllhost.exe", "WerFault.exe", "consent.exe", "userinit.exe" };
 
@@ -34,8 +35,8 @@ public sealed class ChildProgramTracker(IReadOnlyList<AppScope> scopes, string w
         foreach (var process in processes.OrderBy(p => p.StartTicks))
         {
             var key = (process.Pid, process.StartTicks);
-            var root = process.Path is null ? null : scopes.FirstOrDefault(s => Regex.IsMatch(process.Path, s.Pattern, RegexOptions.CultureInvariant));
-            if (root is not null) { tracked[key] = new(root.Selected, null); continue; }
+            var root = process.Path is null ? null : roots.FirstOrDefault(r => r.Pattern.IsMatch(process.Path)).Selected;
+            if (root is not null) { tracked[key] = new(root, null); continue; }
             if (tracked.ContainsKey(key)) continue;
             var parent = tracked.Where(p => p.Key.Item1 == process.ParentPid && p.Key.Item2 <= process.StartTicks &&
                 (p.Value.GoneTicks is null || process.StartTicks <= p.Value.GoneTicks.Value))
@@ -114,7 +115,7 @@ public sealed class ChildProgramGuard : IDisposable
     private readonly HashSet<Type> failures = [];
     private ChildProgramTracker? tracker;
     private CancellationTokenSource? running;
-    private bool fullReported;
+    private bool fullReported, extendPending;
     public Action<IReadOnlyList<string>>? Extend { get; set; }
     public Action<IReadOnlyList<string>>? Reset { get; set; }
     public Action<string>? Journal { get; set; }
@@ -185,13 +186,14 @@ public sealed class ChildProgramGuard : IDisposable
                     var updated = items.Concat(next).ToList();
                     store.Save(updated); items = updated; pending.Clear();
                     added = next.Select(item => item.Path).ToArray();
-                    Extend?.Invoke(Paths());
-                    message = "自动带上：" + string.Join("、", added.Select(Path.GetFileName)); changed = true;
+                    extendPending = changed = true;
                 }
                 else pending.Clear();
+                if (extendPending) { Extend?.Invoke(Paths()); extendPending = false; } // 没装上下一轮再装
+                if (added.Length > 0) message = "自动带上：" + string.Join("、", added.Select(Path.GetFileName));
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or WfpException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or WfpException or InvalidOperationException or ArgumentException)
         {
             lock (sync)
             {
