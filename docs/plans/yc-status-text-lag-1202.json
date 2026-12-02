@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-STATUS-TEXT-LAG-1202",
+  "slug": "yc-status-text-lag-1202",
+  "title": "连回后的提示与自检明细跟上实际状态",
+  "goal": "一、要解决什么(国内电脑真机实测 2026-12-02)\n\n1. 后台服务重启、自动连回之后,首页一直写「后台服务已重新启动，断网保护保持，正在恢复连接。 虚拟网卡已就绪。」,其实早就连上了。\n2. 连接中打开「环境一致」开关,设置已生效,但下面的自检明细仍写「跳过,环境一致性未启用」,要等最多 5 分钟后的下一轮核验才变;关掉开关时同样落后。\n\n二、改法(只动 winclient/WinClient.Core/Client/ClientController.cs)\n\n1. InitializeAsync 里 keptProtection 那一段:\n\n            if (!message.Contains(\"保持\", StringComparison.Ordinal))\n            {\n                message = protectionNotice + \" \" + message;\n\n   改成连上时换一句:\n\n                message = (machine.State == ConnectionState.Connected ? \"后台服务已重新启动，断网保护保持，连接已恢复。\" : protectionNotice) + \" \" + message;\n\n   其余一个字不动(没连上时文字不变,启动时先显示 protectionNotice 也不变)。\n\n2. SetEnvironmentEnabledAsync:try 开头(WriteEnabled 之前)记 var appliedBefore = environmentApplied;。三个分支之后、catch 之前加:\n\n            // 自检明细跟着出口核验一起刷新;换一个周期,旧周期排着的那次到点自行作废。\n            if (environmentApplied != appliedBefore && machine.State == ConnectionState.Connected && exitCycle is not null)\n            {\n                exitCycle = new object();\n                ScheduleExitCheck(ExitCheckDelay, exitCycle, 1);\n            }\n\n   别处不动。\n\n三、测试(winclient/WinClient.Tests/ControllerTests.cs)\n\n新增两条,既有测试一条不改(若让既有断言红了,停下交 blocked,不许改断言):\n- KeptProtectionNoticeSwitchesAfterReconnect:照 ControllerTests 里核对 protectionNotice 的那条既有测试的搭法(第 1424 行附近),启动接回保护并自动连上后,最终 Snapshot.Message 含「连接已恢复。」、不含「正在恢复连接」;过程中仍出现过「正在恢复连接。」那条快照。\n- EnvironmentToggleReschedulesSelfCheck:照 EnvironmentToggleAppliesOnlyWhenConnectedAndRestoresImmediately 的搭法,带上核验用的假出口探测与假计时器(搭法照文件里触发 \"出口核验\" 计时器的既有测试);连上并触发首轮核验后,打开开关:计时器里多出一条延时等于首轮核验延时的「出口核验」;触发它,自检报告里「系统时区」一项的明细不再是「环境一致性未启用」;再触发旧周期排着的那次,不产生新的探测(旧周期作废)。未连接时切换开关不新增「出口核验」计时。\n\n四、交活说明写清:改了哪几处;BUILD、T-STATUS、TEST 的结果。",
+  "background": "项目:Windows 客户端(.NET 9、C# 13)。winclient/WinClient.Core 是纯逻辑,测试 WinClient.Tests 只引用 Core。\n\n开工先读:\n- winclient/WinClient.Core/Client/ClientController.cs(全文)\n- winclient/WinClient.Tests/ControllerTests.cs 里 EnvironmentToggleAppliesOnlyWhenConnectedAndRestoresImmediately、第 1400~1450 行那条核对「正在恢复连接」的测试、所有用到「出口核验」计时器的测试和它们的辅助方法\n\n坑与规矩:\n- 本机是开发机:不许安装、启动、停止本产品的后台服务,不许改防火墙、注册表和系统设置。\n- 本单不新增任何起进程的代码。\n- 工位里不许装依赖;缺依赖、要改施工面外的文件、要放宽断言,停下交 blocked 并写 forks。\n- 命令单独一条执行:不要写 cd &&、管道、2>&1。\n- 构建前会自动取两个第三方件(winclient/third_party/cache/ 里有压缩包时不联网)。\n- 代码注释写中文,简短。界面文字照抄契约,一个字不许自拟。",
+  "nonGoals": [
+    "不改核验间隔、次数和判定",
+    "不改断网保护、隧道、环境套用与恢复的流程",
+    "不改别的提示文字",
+    "不打发布包,不改版本号,不做真机实测"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Client/ClientController.cs",
+    "winclient/WinClient.Tests/ControllerTests.cs"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/**",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.App/Hosting/**",
+    "winclient/WinClient.Core/Firewall/**",
+    "winclient/WinClient.Core/Update/**",
+    "winclient/WinClient.Core/Ipc/**",
+    "winclient/WinClient.Core/Diagnostics/**",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj",
+    "winclient/WinClient.UiTests/WinClient.UiTests.csproj",
+    "winclient/WinClient.UiTests/Baselines/**",
+    "winclient/WinClient.App/**",
+    "winclient/WinClient.UiTests/**"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-STATUS",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~KeptProtectionNoticeSwitchesAfterReconnect|FullyQualifiedName~EnvironmentToggleReschedulesSelfCheck"
+      ],
+      "required": true,
+      "timeoutSec": 1500,
+      "failsOnBase": true,
+      "note": "旧代码上两条都必须红;两条都要真跑到。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 5400,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先写两条测试跑红,再改 ClientController。",
+    "BUILD、T-STATUS、TEST 全绿后交活。"
+  ]
+}

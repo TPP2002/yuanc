@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-UI-REATTACH-1202",
+  "slug": "yc-ui-reattach-1202",
+  "title": "后台服务重启后界面自己连回去",
+  "goal": "一、要解决什么\n\n国内电脑真机实测(2026-12-02):后台服务被结束后系统约 10 秒拉起并自己恢复了连接,但开着的界面停在「后台服务连接已中断」,要用户手点「重新连接后台服务」才回来。自动更新每次都会重启后台服务,开着界面的用户每次更新都会碰到。\n\n要做到:管道断开后,界面自己等后台服务恢复运行再连回去;连不回去才留给用户手点。\n\n二、改法(winclient/WinClient.App/MainViewModel.cs)\n\n1. 把 InitializeCoreAsync 里从「// First attempt plus five retries」那行起到方法末尾(for 循环和循环后的两行)原样搬成 private async Task AttachAsync(),InitializeCoreAsync 末尾改成 await AttachProvider();。循环里的文字、次数、超时、身份核验一个字不动。\n2. 加内部可替换的入口,给测试用(放在 ServiceStatusProvider 旁边):\n   internal Func<Task> AttachProvider { get; set; }   构造函数里赋值 AttachProvider = AttachAsync;\n   internal TimeSpan ReattachInterval { get; set; } = TimeSpan.FromSeconds(2);\n3. OnConnectionClosed 改成 internal;Closed() 里 Update(...) 之后加一句 _ = ReattachAsync();。Closed() 里原有两行一个字不动。\n4. 新增:\n\n    // 后台服务被结束或更新后系统会把它拉起来:等它在运行再连,最多等 60 秒;只连管道,不做换新版判断。\n    private async Task ReattachAsync()\n    {\n        try\n        {\n            for (var i = 0; i < 30; i++)\n            {\n                await Task.Delay(ReattachInterval, lifetime.Token);\n                if (availability != ServiceAvailability.Unavailable) return; // 用户已手动连回,或进了别的状态。\n                if (IsBusy || ServiceStatusProvider() != ServiceControllerStatus.Running) continue;\n                DropClient();\n                await RunAsync(AttachProvider);\n                return;\n            }\n        }\n        catch (OperationCanceledException) { }\n    }\n\n   Closed() 先把 availability 设成 Unavailable(已有),所以 ReattachAsync 开头看到的就是 Unavailable。多次断开会各起一个等待循环:第一个连回后 availability 变 Ready,其余循环下一拍就退出,不加额外开关。\n\n三、测试(winclient/WinClient.UiTests/ViewModelReattachTests.cs,新文件,[Collection(\"界面线程\")],写法照 ViewModelLeakCheckTests.cs)\n\n类名 ViewModelReattachTests,三条:\n- 服务恢复运行后自己连回:ServiceStatusProvider 前两次返回 Stopped、之后 Running;AttachProvider 计数并用 ApplyPreview 把状态置 Ready;调 OnConnectionClosed();在 5 秒内轮询到计数为 1;再等 5 个 ReattachInterval,计数仍是 1。\n- 服务一直没起来不连:ServiceStatusProvider 恒返回 Stopped,等 10 个 ReattachInterval,计数为 0,ServiceStatusProvider 被问过不止一次。\n- 用户先手动连回就不再连:ServiceStatusProvider 恒返回 Running,调 OnConnectionClosed() 后立刻 ApplyPreview(..., ServiceAvailability.Ready),等 10 个 ReattachInterval,计数为 0。\nReattachInterval 用 20 毫秒。轮询要让界面线程的消息能跑(照 ViewModelLeakCheckTests 现有的等待写法)。既有测试一条不改。\n\n四、交活说明写清:改了哪几处;BUILD、T-REATTACH、TEST 的结果。",
+  "background": "项目:Windows 客户端(.NET 9、C# 13、WPF)。winclient/WinClient.App 是界面与后台服务共用的一个 exe;测试 WinClient.UiTests 引用 App,App 对它 InternalsVisibleTo。\n\n开工先读(全文):\n- winclient/WinClient.App/MainViewModel.cs\n- winclient/WinClient.UiTests/ViewModelLeakCheckTests.cs、UiThreadFixture.cs、ViewModelPageNoticeTests.cs\n\n坑与规矩:\n- 本机是开发机:不许安装、启动、停止本产品的后台服务,不许改防火墙、注册表和系统设置。\n- 本单不新增任何起进程的代码。\n- 工位里不许装依赖;缺依赖、要改施工面外的文件、要放宽断言,停下交 blocked 并写 forks。\n- 命令单独一条执行:不要写 cd &&、管道、2>&1。\n- 构建前会自动取两个第三方件(winclient/third_party/cache/ 里有压缩包时不联网)。\n- 代码注释写中文,简短。界面文字照抄契约,一个字不许自拟。",
+  "nonGoals": [
+    "不改界面文字和布局",
+    "不改连接管道的次数、超时和身份核验",
+    "不改换新版(Handover)的判断时机",
+    "不打发布包,不改版本号,不做真机实测"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.App/MainViewModel.cs",
+    "winclient/WinClient.UiTests/ViewModelReattachTests.cs"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/**",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.App/Hosting/**",
+    "winclient/WinClient.Core/Firewall/**",
+    "winclient/WinClient.Core/Update/**",
+    "winclient/WinClient.Core/Ipc/**",
+    "winclient/WinClient.Core/Diagnostics/**",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj",
+    "winclient/WinClient.UiTests/WinClient.UiTests.csproj",
+    "winclient/WinClient.UiTests/Baselines/**",
+    "winclient/WinClient.Core/**",
+    "winclient/WinClient.Tests/**"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-REATTACH",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.UiTests/WinClient.UiTests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~ViewModelReattachTests"
+      ],
+      "required": true,
+      "timeoutSec": 1500,
+      "failsOnBase": true,
+      "note": "旧代码上没有这些成员,编译不过即为红;三条都要真跑到。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 5400,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先写 ViewModelReattachTests,再改 MainViewModel。",
+    "BUILD、T-REATTACH、TEST 全绿后交活。"
+  ]
+}

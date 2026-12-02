@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-LEAKCHECK-BARE-IP-1202",
+  "slug": "yc-leakcheck-bare-ip-1202",
+  "title": "泄漏检测认出隧道网卡不带以太网头的包,命令行也从内核配置取节点",
+  "goal": "一、要解决什么\n\n国内电脑真机实测(2026-12-02,全部流量已连接):泄漏检测抓到 10147 个包,「隧道内」恒为 0,4625 个算成「未解析」。原因:隧道网卡和 Tailscale 这类三层网卡交出来的包没有以太网头,系统抓包工具转出的文件仍把它标成以太网(链路类型 1),PacketParser 按以太网去解,在源地址那两个字节(如 172.19 = ac13)上读「以太网类型」,认不出就算未解析。源地址恰好是 8.0.x.x 的(0x0800)还会被当成以太网里的 IPv4 解出乱地址。\n\n另一处:命令行 --leak-check 不带 --node 时,只从隧道内核的已建立 TCP 连接里找节点;主通道走 UDP(备用通道)时内核没有 TCP 连接,报「未找到隧道内核的连接」。后台服务那条路已经先从内核配置取节点(LeakCheckPlan.NodeFromKernelConfig),命令行没接上。\n\n二、逐个文件怎么改\n\n(1) winclient/WinClient.Core/Diagnostics/PacketParser.cs\n\ncase 1 开头(长度检查之前)加:\n\n    if (IsBareIp(data)) { ip = data; break; }\n\n类里加:\n\n    // 隧道这类三层网卡交出的包没有以太网头,系统抓包仍标成以太网。\n    // 首字节 0x45 当目的地址是组播地址,真实以太网帧不会出现;IPv6 的首字节会和网卡地址撞,只认隧道网段。\n    private static bool IsBareIp(ReadOnlySpan<byte> data) =>\n        (data.Length >= 20 && data[0] == 0x45) ||\n        (data.Length >= 40 && data[0] >> 4 == 6 && (data.Slice(8, 6).SequenceEqual(TunnelV6) || data.Slice(24, 6).SequenceEqual(TunnelV6)));\n    private static ReadOnlySpan<byte> TunnelV6 => [0xFD, 0xFE, 0xDC, 0xBA, 0x98, 0x76];\n\n其余一个字不动。\n\n(2) winclient/WinClient.App/Hosting/LeakCheckRunner.cs\n\nLeakCheckPlan.Build 的第二个参数 node 换成 node ?? LeakCheckPlan.NodeFromKernelConfig(LeakCheckPlan.KernelConfigPath)。其余一个字不动。\n\n(3) winclient/WinClient.Tests/PcapNgReaderTests.cs\n\n新增一条测试 ReadsBareIpMarkedAsEthernet:链路类型 1 的文件里放四个包:裸 IPv4(172.19.0.1 → 8.8.8.8,TCP 50000 → 443)、裸 IPv4(源 8.0.1.2 → 172.19.0.1,TCP 443 → 50000,断言源地址就是 8.0.1.2)、裸 IPv6(fdfe:dcba:9876::1 → 2606:4700::1111,UDP 5000 → 53)、裸 IPv6 但两端都不在隧道网段(2001:db8::1 → 2606:4700::1111,断言 Source 为 null,仍算未解析)。前三个断言源、目的地址、协议、端口都解对,LinkType 仍是 1。既有测试一条不改。\n\n(4) winclient/WinClient.Tests/LeakCaptureTests.cs\n\n新增一条测试:LeakClassifier.Classify 喂前三个包解析后的结果(直接用 PcapNgReader.Read 读出来的),本机地址集含 172.19.0.1 与 fdfe:dcba:9876::1,节点 203.0.113.9,全部流量模式;断言 Tunnel == 3、Unparsed == 0、Suspicious 为空。\n\n(5) docs/winclient/泄漏检测说明.md\n\n「判定规则」第一条「抓包范围是物理网卡层(`--comp nics`)。」换成:「抓包范围是网卡层(`--comp nics`),隧道网卡也在内;它的包没有以太网头,按裸 IP 解。」\n「解析不了的包计入「未解析」。」换成:「解析不了的包(ARP、别的三层网卡的包等)计入「未解析」。」\n文中说到命令行找节点的地方(若有「从隧道内核的已建立连接里取」这样的句子)改成「先从内核配置取,取不到再看隧道内核的已建立连接」;没有这样的句子就不加。\n\n三、交活说明写清\n\n改了哪几处;BUILD、T-PARSE、TEST 的结果;文档改了哪几句。",
+  "background": "项目:Windows 客户端(.NET 9、C# 13)。winclient/WinClient.Core 是纯逻辑,测试 WinClient.Tests 只引用 Core;winclient/WinClient.App 是界面、后台服务、命令行共用的一个 exe。\n\n开工先读(全文):\n- winclient/WinClient.Core/Diagnostics/PacketParser.cs\n- winclient/WinClient.Core/Diagnostics/LeakClassifier.cs(只读)\n- winclient/WinClient.Core/Diagnostics/LeakCheckPlan.cs、LeakCheckService.cs(只读,看后台服务那条路怎么取节点)\n- winclient/WinClient.App/Hosting/LeakCheckRunner.cs\n- winclient/WinClient.Tests/PcapNgReaderTests.cs(PcapBuilder 在同文件里)、LeakCaptureTests.cs\n- docs/winclient/泄漏检测说明.md\n\n真机抓包里的实际数据:链路类型只有 1;按以太网类型数,ac13 共 2596 个(= 172.19,隧道 IPv4)、9876 共 37 个(= 隧道 IPv6 地址中间两字节)、0806(ARP)20 个,其余是别的三层网卡的包。\n\n坑与规矩:\n- 本机是开发机:不许安装、启动、停止本产品的后台服务,不许真的抓包,不许改防火墙、注册表和系统设置。\n- 本单不新增任何起进程的代码。\n- 工位里不许装依赖;缺依赖、要改施工面外的文件、要放宽断言,停下交 blocked 并写 forks。\n- 命令单独一条执行:不要写 cd &&、管道、2>&1。\n- 构建前会自动取两个第三方件(winclient/third_party/cache/ 里有压缩包时不联网)。\n- 代码注释写中文,简短。",
+  "nonGoals": [
+    "不改 LeakClassifier 的判定规则",
+    "不改报告字段、退出码和界面文字",
+    "不改抓包命令与参数",
+    "不认其他三层网卡的 IPv6",
+    "不打发布包,不改版本号,不做真机实测"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Diagnostics/PacketParser.cs",
+    "winclient/WinClient.App/Hosting/LeakCheckRunner.cs",
+    "winclient/WinClient.Tests/PcapNgReaderTests.cs",
+    "winclient/WinClient.Tests/LeakCaptureTests.cs",
+    "docs/winclient/泄漏检测说明.md"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/design/**",
+    "docs/plans/**",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.App/MainViewModel.cs",
+    "winclient/WinClient.Core/Firewall/**",
+    "winclient/WinClient.Core/Diagnostics/LeakClassifier.cs",
+    "winclient/WinClient.Core/Diagnostics/LeakCapture.cs",
+    "winclient/WinClient.Core/Diagnostics/LeakCheckPlan.cs",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-PARSE",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~ReadsBareIpMarkedAsEthernet"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "failsOnBase": true,
+      "note": "旧代码上裸 IP 包算未解析,必须红;要真跑到 1 条。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 5400,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先加 ReadsBareIpMarkedAsEthernet 跑红,再改 PacketParser。",
+    "照 goal 二的 (2)~(5) 改。",
+    "BUILD、T-PARSE、TEST 全绿后交活。"
+  ]
+}
