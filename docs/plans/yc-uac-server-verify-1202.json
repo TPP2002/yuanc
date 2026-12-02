@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-UAC-SERVER-VERIFY-1202",
+  "slug": "yc-uac-server-verify-1202",
+  "title": "界面用普通权限也能认出自家后台服务:改为问系统的服务管理器,不再去打开服务进程",
+  "goal": "一、要解决什么\n\n系统权限确认(UAC)开着的电脑上,界面以普通权限运行,打不开后台服务(LocalSystem)的进程:OpenProcess 返回 5 拒绝访问,ProcessIdToSessionId 也失败。PipePeer.VerifyServer 因此恒为 false,界面报「后台服务身份核验失败」,整个客户端用不了。\n\n做法:不再打开服务进程。管道服务端的进程号(GetNamedPipeServerProcessId,普通权限可用)必须等于服务管理器报告的本产品服务的运行进程号(QueryServiceStatusEx,普通权限可用),并且服务登记的程序路径(注册表 ImagePath,普通权限可读、只有管理员能改)严格位于安装目录之下。\n\n改三个产品文件、新增一个产品文件、改一条旧测试、新增一个测试文件,别的文件一个不动。\n\n二、逐个文件怎么改\n\n(1) 新增 winclient/WinClient.App/Hosting/ServiceProcess.cs\n\n把 UpdateWindowsHost 里的 ServiceProcessId() 和 ServiceNative 整个搬过来,改成按服务名查,服务管理器的打开权限从 GENERIC_READ 改成 SC_MANAGER_CONNECT(0x0001):\n\nusing System.Runtime.InteropServices;\n\nnamespace WinClient.App.Hosting;\n\n/// <summary>问服务管理器:某个服务正在运行的进程号。普通权限就能查,不打开目标进程。</summary>\ninternal static class ServiceProcess\n{\n    /// <summary>服务没有安装、不在运行或查不到时返回 null。</summary>\n    public static uint? RunningId(string serviceName)\n    {\n        …与原 ServiceProcessId() 相同,OpenSCManagerW 的第三个参数用 ManagerConnect,OpenServiceW 用 serviceName…\n    }\n    private static class ServiceNative { …原样,GenericRead 一行换成 public const uint ManagerConnect = 0x0001; … }\n}\n\n(2) winclient/WinClient.App/Hosting/UpdateWindowsHost.cs\n\n删掉 ServiceProcessId() 和 ServiceNative;RunningServiceExecutable() 里 ServiceProcessId() 换成 ServiceProcess.RunningId(ServiceInstaller.ServiceName),其余一个字不动(它只在后台服务和提权的更新助手里用,仍用 PipePeer.ProcessImage)。多余的 using 删掉。\n\n(3) winclient/WinClient.App/Hosting/PipePeer.cs\n\n- VerifyServer 换成下面两个:\n\n    /// <summary>\n    /// 核验已连上的管道服务端就是本产品的后台服务。只问服务管理器和服务登记,不打开服务进程:\n    /// UAC 开着时界面是普通权限,打开系统服务进程会被拒绝访问。任一步失败都按不可信处理。\n    /// </summary>\n    public static bool VerifyServer(NamedPipeClientStream pipe, string appRoot) =>\n        VerifyServer(pipe, ServiceInstaller.ServiceName, InstallerRunner.RegisteredServiceExecutable(), appRoot);\n\n    internal static bool VerifyServer(NamedPipeClientStream pipe, string serviceName, string? serviceExecutable, string appRoot) =>\n        ServerProcessId(pipe) is { } server && ServiceProcess.RunningId(serviceName) is { } service &&\n        ServerIdentity.IsTrusted(server, service, serviceExecutable, appRoot);\n\n- 删掉 IsTrustedServer、ServiceSessionId、NativeMethods.ProcessIdToSessionId。\n- ClientProcessId、ServerProcessId、ProcessImage 一个字不动(服务端核验调用者还要用 ProcessImage)。类注释第二句「只调用系统接口查询，不启动任何新进程。」保留。\n\n(4) winclient/WinClient.Core/Ipc/ServerIdentity.cs\n\nIsTrusted 换成:\n\n    /// <param name=\"serverProcessId\">管道服务端的进程号。</param>\n    /// <param name=\"serviceProcessId\">服务管理器报告的本产品服务的运行进程号。</param>\n    public static bool IsTrusted(uint serverProcessId, uint serviceProcessId, string? serviceExecutable, string appRoot)\n    {\n        if (serverProcessId == 0 || serverProcessId != serviceProcessId) return false;\n        return IsImageUnderRoot(serviceExecutable, appRoot);\n    }\n\n类注释第二行改成「管道服务端进程号等于服务管理器报告的本产品服务进程号（0 不算），且服务登记的程序完整路径规范化后严格位于 appRoot 之下。」IsImageUnderRoot、HasParentSegment 一个字不动。\n\n(5) winclient/WinClient.Tests/IpcTests.cs,只改 TrustedServerRequiresServiceSessionAndImageUnderAppRoot 这一条\n\n判定口径从「会话号相等」改成「进程号相等且不为 0」,旧断言跟着换:方法改名 TrustedServerRequiresServiceProcessAndImageUnderAppRoot;所有 IsTrusted(0, 0, …) 换成 IsTrusted(4321, 4321, …);IsTrusted(1, 0, exe, root) 和 IsTrusted(0, 1, exe, root) 两条换成 IsTrusted(4321, 4322, exe, root)、IsTrusted(4321, 0, exe, root)、IsTrusted(0, 4321, exe, root) 三条 False;再加一条 Assert.False(ServerIdentity.IsTrusted(0, 0, exe, root)),注释「两边都没有进程号不算相等。」。路径类断言(上级目录段、同名前缀目录、目录本身、相对路径、空路径)一条不许少。\n\n(6) 新增 winclient/WinClient.UiTests/PipePeerTests.cs(参考写法,没编译过)\n\n在模拟出的普通权限(UAC 过滤后的令牌)下,拿系统自带的服务管道真跑一遍:管道 srvsvc 的服务端就是服务 LanmanServer。\n\nusing System.IO.Pipes;\nusing System.Runtime.InteropServices;\nusing System.Security.Principal;\nusing Microsoft.Win32.SafeHandles;\nusing WinClient.App.Hosting;\nusing Xunit;\n\nnamespace WinClient.UiTests;\n\npublic class PipePeerTests\n{\n    private static readonly string SystemRoot = Environment.SystemDirectory;\n    private static readonly string Host = Path.Combine(SystemRoot, \"svchost.exe\");\n\n    [Fact]\n    public void FilteredUserRecognizesServiceBehindPipe() => WithPipe(pipe =>\n    {\n        // 前提:普通权限打不开系统服务进程。不成立时这条测试测不到东西,要红。\n        Assert.Null(PipePeer.ProcessImage(PipePeer.ServerProcessId(pipe)!.Value));\n        Assert.True(PipePeer.VerifyServer(pipe, \"LanmanServer\", Host, SystemRoot));\n    });\n\n    [Fact]\n    public void FilteredUserRejectsOtherServiceProcess() => WithPipe(pipe =>\n    {\n        Assert.NotNull(ServiceProcess.RunningId(\"RpcSs\"));\n        Assert.False(PipePeer.VerifyServer(pipe, \"RpcSs\", Host, SystemRoot));\n    });\n\n    [Fact]\n    public void FilteredUserRejectsMissingService() => WithPipe(pipe =>\n    {\n        Assert.Null(ServiceProcess.RunningId(\"YuanC-NoSuchService\"));\n        Assert.False(PipePeer.VerifyServer(pipe, \"YuanC-NoSuchService\", Host, SystemRoot));\n    });\n\n    [Fact]\n    public void FilteredUserRejectsExecutableOutsideRoot() => WithPipe(pipe =>\n    {\n        Assert.False(PipePeer.VerifyServer(pipe, \"LanmanServer\", Host, Path.Combine(SystemRoot, \"drivers\")));\n        Assert.False(PipePeer.VerifyServer(pipe, \"LanmanServer\", null, SystemRoot));\n    });\n\n    [Fact]\n    public void OwnPipeServerIsNotTheService() => 用 NamedPipeServerStream 在本测试进程里建一个随机名字(Guid)的管道,客户端连上后 Assert.False(PipePeer.VerifyServer(client, \"LanmanServer\", Host, SystemRoot)):进程号对不上;\n\n    // WithPipe:WindowsIdentity.RunImpersonated(FilteredToken.Create(), …) 里 new NamedPipeClientStream(\".\", \"srvsvc\", PipeDirection.InOut),Connect(5000),把 pipe 交给 check;pipe 与令牌用 using 释放。\n    // FilteredToken.Create():OpenProcessToken(当前进程, TOKEN_ALL_ACCESS 0xF01FF) → CreateRestrictedToken(flags = LUA_TOKEN 0x4,三个列表都空) → SetTokenInformation(TokenIntegrityLevel = 25, S-1-16-8192,属性 SE_GROUP_INTEGRITY 0x20,长度 = Marshal.SizeOf<SID_AND_ATTRIBUTES>() + GetLengthSid(sid)) → DuplicateTokenEx(0xF01FF, SecurityImpersonation = 2, TokenImpersonation = 2) 得到 SafeAccessTokenHandle。每步失败抛 System.ComponentModel.Win32Exception。P/Invoke 都放在测试文件里的私有静态类。\n}\n\n本测试类不开界面,不用 UiThreadFixture,不标 [Collection]。\n\n三、交活说明要写\n\n①改了哪些文件;②旧测试改了哪几条断言、为什么;③PipePeerTests 五条的实跑结果;④没做的事。",
+  "background": "项目:Windows 客户端(.NET 9、C# 13、WPF)。winclient/WinClient.App 是界面、后台服务、安装程序共用的一个 exe;winclient/WinClient.Core 是纯逻辑;测试 WinClient.Tests(只引用 Core)、WinClient.UiTests(引用 App,App 对它 InternalsVisibleTo)。\n\n开工先读(全文):\n- winclient/WinClient.App/Hosting/PipePeer.cs\n- winclient/WinClient.App/Hosting/UpdateWindowsHost.cs\n- winclient/WinClient.App/Hosting/InstallerRunner.cs(RegisteredServiceExecutable、UninstallAsync)\n- winclient/WinClient.Core/Ipc/ServerIdentity.cs\n- winclient/WinClient.Core/Hosting/UiHandover.cs(ServiceExecutable:只读,不改)\n- winclient/WinClient.Tests/IpcTests.cs 的 TrustedServerRequiresServiceSessionAndImageUnderAppRoot\n\n已做过的实测(2026-12-02,开发机,只读探针,用 CreateRestrictedToken LUA_TOKEN + 中完整性级别模拟 UAC 过滤后的令牌):\n- 70 个 LocalSystem 服务进程:完整管理员令牌 OpenProcess(0x1000) 全部成功,过滤后的令牌全部失败,错误码 5;ProcessIdToSessionId 同样失败。\n- 管道 srvsvc、spoolss、eventlog:过滤后的令牌能连上,GetNamedPipeServerProcessId 能取到进程号(srvsvc 与服务 LanmanServer 的进程号相同)。\n- OpenSCManagerW(SC_MANAGER_CONNECT) + OpenServiceW(SERVICE_QUERY_STATUS) + QueryServiceStatusEx:过滤后的令牌成功,取到进程号。\n- 注册表 HKLM\\SYSTEM\\CurrentControlSet\\Services\\<服务>\\ImagePath:过滤后的令牌可读。\n\n坑与规矩:\n- VerifyServer 在普通权限的界面进程里跑,不要让它碰 UpdateWindowsHost(那个类带只给后台和更新助手用的日志);查进程号的代码放独立的 ServiceProcess.cs。\n- WinClient.App 与 WinClient.Core 的源码里不许出现「EventLog」这个词(HostingTests 有检查);ControlService.cs 一个字不动(HostingTests 按原文核)。\n- 本机是开发机:不许安装、启动、停止本产品的后台服务,不许改防火墙、注册表和系统设置,不许真的运行安装程序。测试只读查询系统自带服务。\n- 本单不新增任何起进程的代码。\n- 工位里不许装依赖;缺依赖、要改施工面外的文件、要放宽断言,停下交 blocked 并写 forks。\n- 命令单独一条执行:不要写 cd &&、管道、2>&1。\n- 构建前会自动取两个第三方件(winclient/third_party/cache/ 里有压缩包时不联网)。\n- 代码注释写中文,简短,只写必要的原因。",
+  "nonGoals": [
+    "不改服务端对调用者的核验(ControlService、CallerIdentity、PipePeer.ProcessImage)",
+    "不改管道权限、不改服务权限、不给进程改权限表",
+    "不让界面请求管理员权限(app.manifest 仍是 asInvoker)",
+    "不改界面文字、不改重试次数、不改诊断内容",
+    "不改文档和口径速查表(合并后派单方补)",
+    "不打发布包,不改版本号,不做真机实测"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.App/Hosting/ServiceProcess.cs",
+    "winclient/WinClient.App/Hosting/PipePeer.cs",
+    "winclient/WinClient.App/Hosting/UpdateWindowsHost.cs",
+    "winclient/WinClient.Core/Ipc/ServerIdentity.cs",
+    "winclient/WinClient.Tests/IpcTests.cs",
+    "winclient/WinClient.UiTests/PipePeerTests.cs"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/**",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.App/app.manifest",
+    "winclient/WinClient.App/WinClient.App.csproj",
+    "winclient/WinClient.App/MainViewModel.cs",
+    "winclient/WinClient.App/Hosting/ControlService.cs",
+    "winclient/WinClient.App/Hosting/InstallerRunner.cs",
+    "winclient/WinClient.App/Hosting/UpdateApplier.cs",
+    "winclient/WinClient.App/Hosting/UninstallPrompt.cs",
+    "winclient/WinClient.Core/Hosting/**",
+    "winclient/WinClient.Core/Update/**",
+    "winclient/WinClient.Core/Client/**",
+    "winclient/WinClient.Core/Firewall/**",
+    "winclient/WinClient.Tests/HostingTests.cs",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj",
+    "winclient/WinClient.UiTests/WinClient.UiTests.csproj",
+    "winclient/WinClient.UiTests/Baselines/**"
+  ],
+  "expectArtifacts": [
+    "winclient/WinClient.App/Hosting/ServiceProcess.cs",
+    "winclient/WinClient.UiTests/PipePeerTests.cs"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-IDENTITY",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~TrustedServerRequires"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "派出时带旧代码对照标记,派单器的对照不会把 WinClient.Tests/ 里改过的测试带到旧代码上,派单后修订去掉;证红由派单方在主干 6c8a0d9 上实跑新测试补做(单号 tk-52a38b857ce2149c15e7,IsTrusted(0, 0, exe, root) 断言真红)。"
+    },
+    {
+      "id": "T-PEER",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.UiTests/WinClient.UiTests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~PipePeerTests"
+      ],
+      "required": true,
+      "timeoutSec": 1500,
+      "note": "五条都要真跑到,不许跳过。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 7200,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先改 IpcTests 那一条、新增 PipePeerTests,再改产品代码。",
+    "照 goal 二的 (1)~(4) 改产品文件。",
+    "BUILD、T-IDENTITY、T-PEER、TEST 全绿后交活,交活说明照 goal 三写。"
+  ]
+}
