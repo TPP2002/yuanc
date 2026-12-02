@@ -25,6 +25,95 @@ public sealed class LeakCaptureTests
             new HashSet<IPAddress> { NodeIp }, auth, apps, list);
 
     [Fact]
+    public void BareIpTunnelPacketsAreTunnel()
+    {
+        // 链路类型标成以太网、实际没有以太网头的隧道包,解析后都算隧道内。
+        var file = PcapBuilder.File(PcapBuilder.Shb(), PcapBuilder.Idb(1),
+            PcapBuilder.Epb(PcapBuilder.Ipv4("172.19.0.1", "8.8.8.8", 6, 50000, 443)),
+            PcapBuilder.Epb(PcapBuilder.Ipv4("8.0.1.2", "172.19.0.1", 6, 443, 50000)),
+            PcapBuilder.Epb(PcapBuilder.Ipv6("fdfe:dcba:9876::1", "2606:4700::1111", 17, 5000, 53)));
+        var packets = PcapNgReader.Read(new MemoryStream(file)).ToList();
+        Assert.Equal(3, packets.Count);
+        var context = new LeakContext(
+            new HashSet<IPAddress> { IPAddress.Parse("172.19.0.1"), IPAddress.Parse("fdfe:dcba:9876::1") },
+            new HashSet<IPAddress> { IPAddress.Parse("203.0.113.9") }, null, false, []);
+        var verdict = LeakClassifier.Classify(packets, context, _ => null);
+        Assert.Equal(3, verdict.Tunnel);
+        Assert.Equal(0, verdict.Unparsed);
+        Assert.Empty(verdict.Suspicious);
+    }
+
+    [Fact]
+    public void TunnelSourceLeavingPhysicalIsSuspicious()
+    {
+        // 源地址是隧道地址,帧却是从物理网卡发出去的,是真泄漏。
+        var verdict = LeakClassifier.Classify(
+        [
+            Tcp("172.19.0.1", "8.8.8.8", 50000, 443) with { FromThisPc = true },
+            Tcp("172.19.0.1", "8.8.8.8", 50000, 443) with { FromThisPc = true }
+        ], Context(), _ => null);
+        var flow = Assert.Single(verdict.Suspicious);
+        Assert.Equal("TCP", flow.Protocol);
+        Assert.Equal("8.8.8.8", flow.Remote);
+        Assert.Equal(443, flow.RemotePort);
+        Assert.Equal(2, flow.Count);
+        Assert.Equal(0, verdict.Tunnel);
+        Assert.Equal(1, LeakClassifier.ExitCode(verdict, false));
+        Assert.DoesNotContain("172.19.0.1", JsonSerializer.Serialize(verdict));
+    }
+
+    [Fact]
+    public void TunnelSourceWithoutEthernetStaysTunnel()
+    {
+        // 没有以太网头,分不出是不是从物理网卡发出,照旧算隧道内。
+        var verdict = LeakClassifier.Classify(
+        [
+            Tcp("172.19.0.1", "8.8.8.8", 50000, 443),
+            Tcp("172.19.0.1", "8.8.8.8", 50000, 443)
+        ], Context(), _ => null);
+        Assert.Empty(verdict.Suspicious);
+        Assert.Equal(2, verdict.Tunnel);
+        Assert.Equal(0, LeakClassifier.ExitCode(verdict, false));
+    }
+
+    [Fact]
+    public void TunnelV6SourceLeavingPhysicalIsSuspicious()
+    {
+        var verdict = LeakClassifier.Classify(
+        [
+            Udp("fdfe:dcba:9876::1", "2606:4700::1111", 50000, 443) with { FromThisPc = true }
+        ], Context(), _ => null);
+        var flow = Assert.Single(verdict.Suspicious);
+        Assert.Equal("2606:4700::1111", flow.Remote);
+        Assert.Equal(0, verdict.Tunnel);
+        Assert.Equal(1, LeakClassifier.ExitCode(verdict, false));
+    }
+
+    [Fact]
+    public void TunnelToTunnelStaysTunnel()
+    {
+        // 两端都在隧道网段,目的端也是隧道地址,仍是隧道内。
+        var verdict = LeakClassifier.Classify(
+        [
+            Tcp("172.19.0.1", "172.19.0.2", 50000, 443) with { FromThisPc = true }
+        ], Context(), _ => null);
+        Assert.Equal(1, verdict.Tunnel);
+        Assert.Empty(verdict.Suspicious);
+    }
+
+    [Fact]
+    public void TunnelSourceToNodeLeavingPhysicalIsAllowed()
+    {
+        // 从物理网卡发给节点的不算泄漏,照常按节点放行。
+        var verdict = LeakClassifier.Classify(
+        [
+            Tcp("172.19.0.1", NodeIp.ToString(), 50000, 443) with { FromThisPc = true }
+        ], Context(), _ => null);
+        Assert.Empty(verdict.Suspicious);
+        Assert.Equal(0, verdict.Tunnel);
+    }
+
+    [Fact]
     public void TunnelAndLanAndNodeTrafficIsAllowed()
     {
         var verdict = LeakClassifier.Classify(
@@ -50,11 +139,128 @@ public sealed class LeakCaptureTests
             Udp("192.168.1.5", Google, 50000, 19302), Udp("192.168.1.5", Google, 50000, 19302),
             Tcp(Google, "192.168.1.5", 443, 50100), Tcp("192.168.1.5", "8.8.8.8", 50200, 443)
         ], Context(), packet => packet.SourcePort == 50000 ? "C:\\Apps\\chrome.exe" : null);
-        Assert.Equal(3, verdict.Suspicious.Count);
+        Assert.Equal(2, verdict.Suspicious.Count);
         var stun = Assert.Single(verdict.Suspicious, flow => flow.RemotePort == 19302);
         Assert.Equal(new SuspiciousFlow("UDP", Google, 19302, "C:\\Apps\\chrome.exe", null, 2), stun);
-        Assert.Contains(verdict.Suspicious, flow => flow.Remote == Google && flow.RemotePort == 443 && flow.Process is null);
+        Assert.Contains(verdict.Suspicious, flow => flow.Remote == "8.8.8.8" && flow.RemotePort == 443);
+        Assert.Equal(1, verdict.Inbound);
         Assert.Equal(0, verdict.Allowed);
+    }
+
+    [Fact]
+    public void InboundFromPublicIsCountedNotSuspicious()
+    {
+        // 对方发来的包只计个数:不进可疑,也不进放行。
+        var verdict = LeakClassifier.Classify(
+        [
+            Tcp(Google, "192.168.1.5", 443, 50100), Tcp(Google, "192.168.1.5", 443, 50100),
+            Udp("8.8.8.8", "192.168.1.5", 53, 50200)
+        ], Context(), _ => null);
+        Assert.Empty(verdict.Suspicious);
+        Assert.Equal(3, verdict.Inbound);
+        Assert.Equal(0, verdict.Allowed);
+        Assert.Equal(0, LeakClassifier.ExitCode(verdict, false));
+    }
+
+    [Fact]
+    public void OutboundOfSameFlowStillSuspicious()
+    {
+        var verdict = LeakClassifier.Classify(
+        [
+            Tcp(Google, "192.168.1.5", 443, 50100),
+            Tcp("192.168.1.5", Google, 50100, 443)
+        ], Context(), _ => null);
+        var flow = Assert.Single(verdict.Suspicious);
+        Assert.Equal(1, flow.Count);
+        Assert.Equal(1, verdict.Inbound);
+        Assert.Equal(1, LeakClassifier.ExitCode(verdict, false));
+    }
+
+    [Fact]
+    public void PacketToOldPublicIpv6IsInbound()
+    {
+        var toOld = new CapturedPacket(1, IPAddress.Parse("2606:4700::1111"), IPAddress.Parse("2409:8a00::99"), "TCP", 443, 50100)
+        {
+            ToThisPc = true
+        };
+        var verdict = LeakClassifier.Classify([toOld], Context(), _ => null);
+        Assert.Empty(verdict.Suspicious);
+        Assert.Equal(1, verdict.Inbound);
+        Assert.DoesNotContain("2409:8a00", JsonSerializer.Serialize(verdict));
+
+        // 没有以太网头、分不清方向时照旧算可疑。
+        var unknown = toOld with { ToThisPc = false };
+        var again = LeakClassifier.Classify([unknown], Context(), _ => null);
+        Assert.Single(again.Suspicious);
+        Assert.Equal(0, again.Inbound);
+    }
+
+    [Fact]
+    public void OutboundFromOldPublicIpv6IsSuspicious()
+    {
+        var verdict = LeakClassifier.Classify(
+        [
+            new CapturedPacket(1, IPAddress.Parse("2409:8a00::99"), IPAddress.Parse("2606:4700::1111"), "TCP", 50100, 443)
+        ], Context(), _ => null);
+        var flow = Assert.Single(verdict.Suspicious);
+        Assert.Equal("2606:4700::1111", flow.Remote);
+        Assert.DoesNotContain("2409:8a00", JsonSerializer.Serialize(verdict));
+    }
+
+    [Fact]
+    public void BridgedGuestOutboundStaysSuspicious()
+    {
+        // 虚拟机经桥接发出去的包,源不是本机网卡也要报。
+        var verdict = LeakClassifier.Classify(
+        [
+            Tcp("192.168.1.77", "8.8.8.8", 50000, 443) with { ToThisPc = true }
+        ], Context(), _ => null);
+        Assert.Single(verdict.Suspicious);
+        Assert.Equal(0, verdict.Inbound);
+    }
+
+    [Fact]
+    public async Task CaptureMarksPacketsToThisPc()
+    {
+        using var dir = new TempDirectory();
+        var frame = PcapBuilder.Ethernet(PcapBuilder.Ipv6("2606:4700::1111", "2409:8a00::99", 6, 443, 50100), 0x86DD);
+        // 目的网卡地址是本机、源不是;直接改帧头,不动 PcapBuilder。
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }.CopyTo(frame, 0);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x02 }.CopyTo(frame, 6);
+        var runner = new FakeRunner { Pcap = Pcap(frame) };
+        var known = await new LeakCapture(runner, new FakeTcp([]), new FakeUdp([]),
+            () => new HashSet<IPAddress> { Local }, NoDelay, () => new HashSet<ulong> { 0x020000000001UL })
+            .RunAsync(Options(dir.Path), CancellationToken.None);
+        Assert.Equal(0, known.ExitCode);
+        Assert.Equal(1, known.Verdict!.Inbound);
+        Assert.Empty(known.Verdict.Suspicious);
+
+        var unknown = await new LeakCapture(runner, new FakeTcp([]), new FakeUdp([]),
+            () => new HashSet<IPAddress> { Local }, NoDelay, () => new HashSet<ulong>())
+            .RunAsync(Options(dir.Path), CancellationToken.None);
+        Assert.Equal(1, unknown.ExitCode);
+    }
+
+    [Fact]
+    public async Task CaptureReportsTunnelSourceOnPhysical()
+    {
+        using var dir = new TempDirectory();
+        var frame = PcapBuilder.Ethernet(PcapBuilder.Ipv4("172.19.0.1", "8.8.8.8", 6, 50000, 443), 0x0800);
+        // 源网卡地址是本机、目的不是;直接改帧头,不动 PcapBuilder。
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x02 }.CopyTo(frame, 0);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }.CopyTo(frame, 6);
+        // 同一个文件里再放一个同样内容的裸 IP 包,它没有以太网头,仍算隧道内。
+        var bare = PcapBuilder.Ipv4("172.19.0.1", "8.8.8.8", 6, 50000, 443);
+        var runner = new FakeRunner { Pcap = Pcap(frame, bare) };
+        var result = await new LeakCapture(runner, new FakeTcp([]), new FakeUdp([]),
+            () => new HashSet<IPAddress> { Local }, NoDelay, () => new HashSet<ulong> { 0x020000000001UL })
+            .RunAsync(Options(dir.Path), CancellationToken.None);
+        Assert.Equal(1, result.ExitCode);
+        var flow = Assert.Single(result.Verdict!.Suspicious);
+        Assert.Equal("8.8.8.8", flow.Remote);
+        Assert.Equal(443, flow.RemotePort);
+        Assert.Equal(1, flow.Count);
+        Assert.Equal(1, result.Verdict.Tunnel);
     }
 
     [Fact]
@@ -148,7 +354,7 @@ public sealed class LeakCaptureTests
         var json = JsonSerializer.Serialize(verdict);
         Assert.DoesNotContain("192.168.1.5", json);
         Assert.DoesNotContain("2409:8a00", json);
-        Assert.Equal(2, verdict.Suspicious.Count);
+        Assert.Equal(1, verdict.Suspicious.Count);
     }
 
     [Fact]

@@ -8,7 +8,8 @@ public enum WfpAction { Permit, Block }
 
 public sealed record WfpFilterSpec(string Name, WfpLayer Layer, WfpAction Action, byte Weight,
     string? AppPath = null, string[]? RemoteAddresses = null, string? LocalAddress = null,
-    string? Protocol = null, int? LocalPort = null, int? RemotePort = null, bool Loopback = false);
+    string? Protocol = null, int? LocalPort = null, int? RemotePort = null, bool Loopback = false,
+    int[]? NextHopInterfaceTypes = null);
 
 /// <summary>纯策略计算；同字段连续地址条件为或，不同字段为且。</summary>
 public static class WfpPlanner
@@ -19,8 +20,11 @@ public static class WfpPlanner
     public const byte BlockWeight = 0;
     public const byte ExactPermitWeight = 12;
     public const byte DnsBlockWeight = 11;
+    public const byte TunExitBlockWeight = 13;
     public const int DnsPort = 53;
     public const string TunAddressV6 = "fdfe:dcba:9876::1";
+    // 以太网、拨号、无线、系统隧道、移动宽带;本产品的隧道网卡是 53,不在其中。
+    public static readonly int[] TunExitInterfaceTypes = [6, 23, 71, 131, 243, 244];
     public static readonly string[] LanV4 = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32"];
     public static readonly string[] LanV6 = ["fe80::/10", "ff00::/8"];
     private static readonly WfpLayer[] Layers = [WfpLayer.ConnectV4, WfpLayer.ConnectV6, WfpLayer.AcceptV4, WfpLayer.AcceptV6];
@@ -69,6 +73,11 @@ public static class WfpPlanner
                 auth.Program, [auth.Address + "/32"], Protocol: "TCP", RemotePort: auth.Port));
         foreach (var layer in Layers)
             result.Add(new(Prefix + "Block-" + layer, layer, WfpAction.Block, BlockWeight));
+        // 源地址是隧道地址、却要从物理网卡出去的包一律拦下。
+        foreach (var layer in new[] { WfpLayer.ConnectV4, WfpLayer.ConnectV6 })
+            result.Add(new(Prefix + "TunExit-" + layer, layer, WfpAction.Block, TunExitBlockWeight,
+                LocalAddress: IsV4(layer) ? KillSwitchPlanner.TunAddress : TunAddressV6,
+                NextHopInterfaceTypes: TunExitInterfaceTypes.ToArray()));
         // 域名查询端口阻断排在局域网放行之上、精确放行之下,内核不在时也不把查询交给路由器。
         foreach (var layer in new[] { WfpLayer.ConnectV4, WfpLayer.ConnectV6 })
             result.Add(new(Prefix + "Dns53-" + layer, layer, WfpAction.Block, DnsBlockWeight, RemotePort: DnsPort));
@@ -89,6 +98,9 @@ public static class WfpPlanner
                 result.Add(new(prefix + "Tun-" + layer, layer, WfpAction.Permit, PermitWeight, programs[i],
                     LocalAddress: IsV4(layer) ? KillSwitchPlanner.TunAddress : TunAddressV6));
                 result.Add(new(prefix + "Block-" + layer, layer, WfpAction.Block, BlockWeight, programs[i]));
+                result.Add(new(prefix + "TunExit-" + layer, layer, WfpAction.Block, TunExitBlockWeight, programs[i],
+                    LocalAddress: IsV4(layer) ? KillSwitchPlanner.TunAddress : TunAddressV6,
+                    NextHopInterfaceTypes: TunExitInterfaceTypes.ToArray()));
             }
         }
         return result.AsReadOnly();

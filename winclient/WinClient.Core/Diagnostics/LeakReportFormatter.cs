@@ -22,6 +22,7 @@ public static class LeakReportFormatter
             ["tunnel"] = verdict?.Tunnel ?? 0,
             ["allowed"] = verdict?.Allowed ?? 0,
             ["unparsed"] = verdict?.Unparsed ?? 0,
+            ["inbound"] = verdict?.Inbound ?? 0,
             ["suspicious"] = (verdict?.Suspicious ?? Array.Empty<SuspiciousFlow>()).Select(flow => new Dictionary<string, object?>
             {
                 ["protocol"] = flow.Protocol, ["remote"] = flow.Remote, ["remote_port"] = flow.RemotePort,
@@ -44,6 +45,7 @@ public static class LeakReportFormatter
             return;
         }
         output.WriteLine($"共抓到 {verdict.Total} 个包:隧道内 {verdict.Tunnel},放行 {verdict.Allowed},未解析 {verdict.Unparsed},可疑 {verdict.Suspicious.Sum(flow => flow.Count)}。");
+        if (verdict.Inbound > 0) output.WriteLine($"  另有 {verdict.Inbound} 个包是对方发来的,不算可疑。");
         foreach (var flow in verdict.Suspicious.Take(SummaryLimit))
         {
             var program = flow.Process is null ? "未知程序" : Path.GetFileName(flow.Process);
@@ -104,6 +106,7 @@ public static class LeakReportFormatter
             && IPAddress.TryParse(flow.Remote, out var peer) && !PublicAddress.IsPublic(peer)))
             lines.Add(LanDnsHint);
         lines.Add($"抓到 {verdict.Total} 个包，没能解析 {verdict.Unparsed} 个。");
+        if (verdict.Inbound > 0) lines.Add($"另有 {verdict.Inbound} 个包是对方发来的，不算可疑。");
         lines.Add($"检测于 {startedAt:yyyy-MM-dd HH:mm}，抓包 {options.Seconds} 秒。");
         if (reportPath is not null) lines.Add("报告：" + reportPath);
         return string.Join("\n", lines);

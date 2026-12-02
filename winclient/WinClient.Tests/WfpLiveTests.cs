@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
 using System.Security.Principal;
@@ -106,6 +107,21 @@ public sealed class WfpLiveTests
         }
         Assert.NotEqual(SocketError.AccessDenied, (await Connect("192.0.2.2", 9)).Error);
         Assert.NotEqual(SocketError.AccessDenied, (await Connect("192.0.2.1", 53)).Error);
+    });
+
+    [WfpLiveFact]
+    public Task NextHopInterfaceTypeNarrowsBlock() => WithCleanEngine(async engine =>
+    {
+        // 本机在用的网卡类型（含以太网 6 等）；回环与已拔出的不看。
+        var types = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up)
+            .Select(n => (int)n.NetworkInterfaceType).Distinct().Order().ToArray();
+        Assert.NotEmpty(types);
+        InstallGuarded(engine, [Rule("NextHop-Block", "192.0.2.1/32") with { NextHopInterfaceTypes = types }]);
+        await AssertBlocked("192.0.2.1");
+        // 本机没有的类型 37：条件对不上，同一条过滤器不再拦这个连接。
+        InstallGuarded(engine, [Rule("NextHop-Block", "192.0.2.1/32") with { NextHopInterfaceTypes = [37] }]);
+        Assert.NotEqual(SocketError.AccessDenied, (await Connect("192.0.2.1")).Error);
     });
 
     private static WfpFilterSpec Rule(string suffix, string remote) => new(Prefix + suffix,

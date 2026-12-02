@@ -15,7 +15,11 @@ public sealed record LeakContext(IReadOnlySet<IPAddress> LocalAddresses, IReadOn
 
 public sealed record SuspiciousFlow(string Protocol, string Remote, int RemotePort, string? Process, bool? Listed, int Count);
 
-public sealed record LeakVerdict(int Total, int Tunnel, int Allowed, int Unparsed, IReadOnlyList<SuspiciousFlow> Suspicious);
+public sealed record LeakVerdict(int Total, int Tunnel, int Allowed, int Unparsed, IReadOnlyList<SuspiciousFlow> Suspicious)
+{
+    /// <summary>对方发来的公网非节点包数,不算可疑。</summary>
+    public int Inbound { get; init; }
+}
 
 public static class LeakClassifier
 {
@@ -25,16 +29,23 @@ public static class LeakClassifier
 
     public static LeakVerdict Classify(IEnumerable<CapturedPacket> packets, LeakContext context, Func<CapturedPacket, string?> owner)
     {
-        int total = 0, tunnel = 0, allowed = 0, unparsed = 0;
+        int total = 0, tunnel = 0, allowed = 0, unparsed = 0, inbound = 0;
         var flows = new Dictionary<(string, string, int, string?), int>();
         var order = new List<(string, string, int, string?)>();
         foreach (var packet in packets)
         {
             total++;
             if (packet.Source is null || packet.Destination is null) { unparsed++; continue; }
-            if (IsTunnel(packet.Source) || IsTunnel(packet.Destination)) { tunnel++; continue; }
-            var remote = FindLanDnsPeer(packet, context) ?? FindSuspiciousPeer(packet, context);
-            if (remote is null) { allowed++; continue; }
+            // 源地址是隧道地址、帧却是从物理网卡发出去的,不算隧道内,照常往下判。
+            if ((IsTunnel(packet.Source) || IsTunnel(packet.Destination)) && !LeftByPhysical(packet)) { tunnel++; continue; }
+            var remote = FindLanDnsPeer(packet, context) ?? FindOutboundPeer(packet, context);
+            if (remote is null)
+            {
+                // 对方发来的只计个数,不进可疑也不进放行。
+                if (IsInbound(packet, context)) inbound++;
+                else allowed++;
+                continue;
+            }
             var (address, port) = remote.Value;
             var key = (packet.Protocol, address.ToString(), port, owner(packet));
             if (flows.TryGetValue(key, out var count)) flows[key] = count + 1;
@@ -42,7 +53,7 @@ public static class LeakClassifier
         }
         var suspicious = order.Select(key => new SuspiciousFlow(key.Item1, key.Item2, key.Item3, key.Item4,
             Listed(key.Item4, context), flows[key])).OrderByDescending(flow => flow.Count).ToArray();
-        return new(total, tunnel, allowed, unparsed, suspicious);
+        return new(total, tunnel, allowed, unparsed, suspicious) { Inbound = inbound };
     }
 
     /// <summary>仅指定程序模式下的退出码口径:0 无可疑(或可疑流都在名单外),1 有可疑,由调用方在无法检测时自行用 2。</summary>
@@ -61,19 +72,17 @@ public static class LeakClassifier
         return packet.DestinationPort == DnsPort ? (destination, DnsPort) : null;
     }
 
-    // 对端 = 两端里不属于本机的那个;都属于或都不属于时两端都当候选,但本机地址永不作为候选。
-    private static (IPAddress, int)? FindSuspiciousPeer(CapturedPacket packet, LeakContext context)
+    // 只看目的端;两端都是公网、都不在本机地址集里、又是发给本机网卡的包(本机原来的公网 IPv6),不算发出去的。
+    private static (IPAddress, int)? FindOutboundPeer(CapturedPacket packet, LeakContext context)
     {
-        var source = packet.Source!;
         var destination = packet.Destination!;
-        var sourceLocal = context.LocalAddresses.Contains(source);
-        var destinationLocal = context.LocalAddresses.Contains(destination);
-        if (!destinationLocal && IsSuspicious(destination, packet.DestinationPort, packet, context))
-            return (destination, packet.DestinationPort);
-        if (!sourceLocal && IsSuspicious(source, packet.SourcePort, packet, context))
-            return (source, packet.SourcePort);
-        return null;
+        if (context.LocalAddresses.Contains(destination)) return null;
+        if (packet.ToThisPc && !context.LocalAddresses.Contains(packet.Source!) && PublicAddress.IsPublic(packet.Source!)) return null;
+        return IsSuspicious(destination, packet.DestinationPort, packet, context) ? (destination, packet.DestinationPort) : null;
     }
+
+    private static bool IsInbound(CapturedPacket packet, LeakContext context) =>
+        !context.LocalAddresses.Contains(packet.Source!) && IsSuspicious(packet.Source!, packet.SourcePort, packet, context);
 
     private static bool IsSuspicious(IPAddress peer, int port, CapturedPacket packet, LeakContext context)
     {
@@ -110,6 +119,10 @@ public static class LeakClassifier
     }
 
     private static string Normalize(string path) => path.Replace('/', '\\');
+
+    // 源端在隧道网段、帧却从物理网卡发出、目的端不在隧道网段:这种包按下面的规则判,不算隧道内。
+    private static bool LeftByPhysical(CapturedPacket packet) =>
+        packet.FromThisPc && IsTunnel(packet.Source!) && !IsTunnel(packet.Destination!);
 
     private static bool IsTunnel(IPAddress address)
     {
