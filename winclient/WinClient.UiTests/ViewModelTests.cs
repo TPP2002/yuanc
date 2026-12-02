@@ -131,6 +131,13 @@ public class ViewModelTests(UiThreadFixture ui)
     });
 
     [Fact]
+    public void 处理中按钮文字不随中途状态翻转() => ui.Invoke(() =>
+    {
+        MainViewModel? model = null; string? busy = null; var idle = new ControlSnapshot(ConnectionState.Disconnected, "未连接", "", false);
+        using (model = new(() => null, () => null, null, _ => { model!.ApplyPreview(idle with { State = ConnectionState.Connecting }, ServiceAvailability.Ready); return busy = model.ConnectLabel; }))
+        { model.ApplyPreview(idle, ServiceAvailability.Ready); model.OpenVerifyPageAsync().GetAwaiter().GetResult(); Assert.Equal("正在连接", busy); Assert.Equal("断开", model.ConnectLabel); }
+    });
+    [Fact]
     public void 专用浏览器无需后台且不修改主消息() => ui.Invoke(() =>
     {
         using var model = new MainViewModel(() => null, () => null,
