@@ -155,6 +155,28 @@ public sealed class PcapNgReaderTests
     }
 
     [Fact]
+    public void ReadsToThisPcFromEthernetAddresses()
+    {
+        var toThisPc = 0x020000000001UL;
+        var fromThisPc = 0x020000000002UL;
+        var frame = PcapBuilder.Ethernet(PcapBuilder.Ipv6("2606:4700::1111", "2409:8a00::99", 6, 443, 50100), 0x86DD);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }.CopyTo(frame, 0);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x02 }.CopyTo(frame, 6);
+        var vlan = PcapBuilder.Ethernet(PcapBuilder.Ipv6("2606:4700::1111", "2409:8a00::99", 6, 443, 50100), 0x86DD, vlan: true);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }.CopyTo(vlan, 0);
+        new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x02 }.CopyTo(vlan, 6);
+        var bare = PcapBuilder.Ipv4("172.19.0.1", "8.8.8.8", 6, 50000, 443);
+        var file = PcapBuilder.File(PcapBuilder.Shb(), PcapBuilder.Idb(1),
+            PcapBuilder.Epb(frame), PcapBuilder.Epb(vlan), PcapBuilder.Epb(bare));
+
+        Assert.True(PcapNgReader.Read(new MemoryStream(file), new HashSet<ulong> { toThisPc }).First().ToThisPc);
+        Assert.False(PcapNgReader.Read(new MemoryStream(file), new HashSet<ulong> { toThisPc, fromThisPc }).First().ToThisPc);
+        Assert.False(PcapNgReader.Read(new MemoryStream(file)).First().ToThisPc);
+        Assert.True(PcapNgReader.Read(new MemoryStream(file), new HashSet<ulong> { toThisPc }).ElementAt(1).ToThisPc);
+        Assert.False(PcapNgReader.Read(new MemoryStream(file), new HashSet<ulong> { toThisPc }).ElementAt(2).ToThisPc);
+    }
+
+    [Fact]
     public void HandlesBigEndianSectionHeader()
     {
         var file = PcapBuilder.File(PcapBuilder.Shb(true), PcapBuilder.Idb(1, true),
