@@ -103,6 +103,19 @@ public static class WfpPlanner
                     NextHopInterfaceTypes: TunExitInterfaceTypes.ToArray()));
             }
         }
+        // 域名查询由系统服务代发,按程序拦不到;内核不在时整机的 53 端口都不许从物理网卡出去。
+        foreach (var layer in new[] { WfpLayer.ConnectV4, WfpLayer.ConnectV6 })
+            result.Add(new(Prefix + "Dns-Loopback-" + layer, layer, WfpAction.Permit, ExactPermitWeight,
+                RemotePort: DnsPort, Loopback: true));
+        foreach (var layer in new[] { WfpLayer.ConnectV4, WfpLayer.ConnectV6 })
+            result.Add(new(Prefix + "Dns-Tun-" + layer, layer, WfpAction.Permit, ExactPermitWeight,
+                LocalAddress: IsV4(layer) ? KillSwitchPlanner.TunAddress : TunAddressV6, RemotePort: DnsPort));
+        foreach (var layer in new[] { WfpLayer.ConnectV4, WfpLayer.ConnectV6 })
+            result.Add(new(Prefix + "Dns-TunExit-" + layer, layer, WfpAction.Block, TunExitBlockWeight,
+                LocalAddress: IsV4(layer) ? KillSwitchPlanner.TunAddress : TunAddressV6, RemotePort: DnsPort,
+                NextHopInterfaceTypes: TunExitInterfaceTypes.ToArray()));
+        foreach (var layer in new[] { WfpLayer.ConnectV4, WfpLayer.ConnectV6 })
+            result.Add(new(Prefix + "Dns53-" + layer, layer, WfpAction.Block, DnsBlockWeight, RemotePort: DnsPort));
         return result.AsReadOnly();
     }
 }
