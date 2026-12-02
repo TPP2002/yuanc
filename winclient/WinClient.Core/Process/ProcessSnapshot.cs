@@ -10,10 +10,10 @@ public interface IProcessSnapshot { IReadOnlyList<ProcessEntry> Snapshot(); }
 public sealed class SystemProcessSnapshot : IProcessSnapshot
 {
     private Dictionary<(int, long), string?> paths = [];
+    private int size = 1024 * 1024; // 记住上次够用的大小,不必每轮先试小的
     public IReadOnlyList<ProcessEntry> Snapshot()
     {
         if (IntPtr.Size != 8) return [];
-        var size = 1024 * 1024;
         for (var attempt = 0; attempt < 8; attempt++)
         {
             var buffer = Marshal.AllocHGlobal(size);

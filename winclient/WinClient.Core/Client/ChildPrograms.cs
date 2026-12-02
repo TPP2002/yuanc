@@ -12,6 +12,7 @@ public sealed class ChildProgramTracker(IReadOnlyList<AppScope> scopes, string w
 {
     private sealed record Tracked(string By, long? GoneTicks);
     private readonly Dictionary<(int, long), Tracked> tracked = [];
+    private readonly HashSet<(int, long)> done = []; // 判过的进程结论不会再变,每轮只看新出现的
     private readonly (string Selected, Regex Pattern)[] roots = scopes.Select(s => (s.Selected, new Regex(s.Pattern, RegexOptions.CultureInvariant))).ToArray();
     private static readonly HashSet<string> Hosts = new(StringComparer.OrdinalIgnoreCase)
     { "svchost.exe", "services.exe", "lsass.exe", "csrss.exe", "smss.exe", "wininit.exe", "winlogon.exe", "explorer.exe", "dwm.exe", "sihost.exe", "RuntimeBroker.exe", "taskhostw.exe", "spoolsv.exe", "SearchHost.exe", "SearchIndexer.exe", "StartMenuExperienceHost.exe", "ShellExperienceHost.exe", "ctfmon.exe", "fontdrvhost.exe", "conhost.exe", "dllhost.exe", "WerFault.exe", "consent.exe", "userinit.exe" };
@@ -24,6 +25,7 @@ public sealed class ChildProgramTracker(IReadOnlyList<AppScope> scopes, string w
     public IReadOnlyList<LearnedProgram> Update(IReadOnlyList<ProcessEntry> processes, long nowTicks)
     {
         var present = processes.Select(p => (p.Pid, p.StartTicks)).ToHashSet();
+        done.IntersectWith(present);
         foreach (var key in tracked.Keys.ToArray())
         {
             var item = tracked[key];
@@ -35,6 +37,7 @@ public sealed class ChildProgramTracker(IReadOnlyList<AppScope> scopes, string w
         foreach (var process in processes.OrderBy(p => p.StartTicks))
         {
             var key = (process.Pid, process.StartTicks);
+            if (!done.Add(key)) continue;
             var root = process.Path is null ? null : roots.FirstOrDefault(r => r.Pattern.IsMatch(process.Path)).Selected;
             if (root is not null) { tracked[key] = new(root, null); continue; }
             if (tracked.ContainsKey(key)) continue;
