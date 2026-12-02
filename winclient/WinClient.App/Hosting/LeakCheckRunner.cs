@@ -44,7 +44,7 @@ public static class LeakCheckRunner
                 Console.Error.WriteLine("请以管理员身份运行");
                 return 2;
             }
-            var options = LeakCheckPlan.Build(seconds, node, outDir, keep);
+            var options = LeakCheckPlan.Build(seconds, node ?? LeakCheckPlan.NodeFromKernelConfig(LeakCheckPlan.KernelConfigPath), outDir, keep);
             var started = DateTime.Now;
             Console.WriteLine($"开始泄漏检测,抓包 {seconds} 秒,请在此期间正常使用电脑……");
             using var cancel = new CancellationTokenSource();

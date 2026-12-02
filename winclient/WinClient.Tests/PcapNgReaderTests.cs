@@ -184,6 +184,26 @@ public sealed class PcapNgReaderTests
     }
 
     [Fact]
+    public void ReadsBareIpMarkedAsEthernet()
+    {
+        // 隧道这类三层网卡交出的包没有以太网头,系统抓包仍把链路类型标成 1。
+        var file = PcapBuilder.File(PcapBuilder.Shb(), PcapBuilder.Idb(1),
+            PcapBuilder.Epb(PcapBuilder.Ipv4("172.19.0.1", "8.8.8.8", 6, 50000, 443)),
+            PcapBuilder.Epb(PcapBuilder.Ipv4("8.0.1.2", "172.19.0.1", 6, 443, 50000)),
+            PcapBuilder.Epb(PcapBuilder.Ipv6("fdfe:dcba:9876::1", "2606:4700::1111", 17, 5000, 53)),
+            PcapBuilder.Epb(PcapBuilder.Ipv6("2001:db8::1", "2606:4700::1111", 17, 5000, 53)));
+        var packets = Read(file);
+        Assert.Equal(4, packets.Count);
+        Assert.Equal(new CapturedPacket(1, IPAddress.Parse("172.19.0.1"), IPAddress.Parse("8.8.8.8"), "TCP", 50000, 443), packets[0]);
+        Assert.Equal(new CapturedPacket(1, IPAddress.Parse("8.0.1.2"), IPAddress.Parse("172.19.0.1"), "TCP", 443, 50000), packets[1]);
+        Assert.Equal(new CapturedPacket(1, IPAddress.Parse("fdfe:dcba:9876::1"), IPAddress.Parse("2606:4700::1111"), "UDP", 5000, 53), packets[2]);
+        // 两端都不在隧道网段的 IPv6 不认,仍是未解析。
+        Assert.Null(packets[3].Source);
+        Assert.Null(packets[3].Destination);
+        Assert.Equal(1, packets[3].LinkType);
+    }
+
+    [Fact]
     public void RejectsTruncatedBlock()
     {
         var good = PcapBuilder.Epb(PcapBuilder.EthernetV4("10.1.1.1", "8.8.4.4", 6, 1, 2));

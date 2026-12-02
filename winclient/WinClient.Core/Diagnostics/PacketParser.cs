@@ -12,6 +12,7 @@ internal static class PacketParser
         switch (linkType)
         {
             case 1:
+                if (IsBareIp(data)) { ip = data; break; }
                 if (data.Length < 14) return unparsed;
                 var offset = 14;
                 var etherType = (data[12] << 8) | data[13];
@@ -38,6 +39,13 @@ internal static class PacketParser
             _ => unparsed
         };
     }
+
+    // 隧道这类三层网卡交出的包没有以太网头,系统抓包仍标成以太网。
+    // 首字节 0x45 当目的地址是组播地址,真实以太网帧不会出现;IPv6 的首字节会和网卡地址撞,只认隧道网段。
+    private static bool IsBareIp(ReadOnlySpan<byte> data) =>
+        (data.Length >= 20 && data[0] == 0x45) ||
+        (data.Length >= 40 && data[0] >> 4 == 6 && (data.Slice(8, 6).SequenceEqual(TunnelV6) || data.Slice(24, 6).SequenceEqual(TunnelV6)));
+    private static ReadOnlySpan<byte> TunnelV6 => [0xFD, 0xFE, 0xDC, 0xBA, 0x98, 0x76];
 
     private static CapturedPacket? ParseV4(int linkType, ReadOnlySpan<byte> ip)
     {

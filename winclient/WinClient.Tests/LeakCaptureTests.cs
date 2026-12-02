@@ -25,6 +25,25 @@ public sealed class LeakCaptureTests
             new HashSet<IPAddress> { NodeIp }, auth, apps, list);
 
     [Fact]
+    public void BareIpTunnelPacketsAreTunnel()
+    {
+        // 链路类型标成以太网、实际没有以太网头的隧道包,解析后都算隧道内。
+        var file = PcapBuilder.File(PcapBuilder.Shb(), PcapBuilder.Idb(1),
+            PcapBuilder.Epb(PcapBuilder.Ipv4("172.19.0.1", "8.8.8.8", 6, 50000, 443)),
+            PcapBuilder.Epb(PcapBuilder.Ipv4("8.0.1.2", "172.19.0.1", 6, 443, 50000)),
+            PcapBuilder.Epb(PcapBuilder.Ipv6("fdfe:dcba:9876::1", "2606:4700::1111", 17, 5000, 53)));
+        var packets = PcapNgReader.Read(new MemoryStream(file)).ToList();
+        Assert.Equal(3, packets.Count);
+        var context = new LeakContext(
+            new HashSet<IPAddress> { IPAddress.Parse("172.19.0.1"), IPAddress.Parse("fdfe:dcba:9876::1") },
+            new HashSet<IPAddress> { IPAddress.Parse("203.0.113.9") }, null, false, []);
+        var verdict = LeakClassifier.Classify(packets, context, _ => null);
+        Assert.Equal(3, verdict.Tunnel);
+        Assert.Equal(0, verdict.Unparsed);
+        Assert.Empty(verdict.Suspicious);
+    }
+
+    [Fact]
     public void TunnelAndLanAndNodeTrafficIsAllowed()
     {
         var verdict = LeakClassifier.Classify(
