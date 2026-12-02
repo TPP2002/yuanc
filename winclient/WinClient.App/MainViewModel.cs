@@ -101,7 +101,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool CanRestoreEnvironment => CanUseConnection && !ShouldDisconnect;
     public ICommand RestoreEnvironmentCommand { get; }
     private bool ShouldDisconnect => snapshot.ProtectionActive || snapshot.State is ConnectionState.Connected or ConnectionState.Connecting or ConnectionState.Reconnecting;
-    public string ConnectLabel => IsBusy ? Hero.BusyLabel : Hero.PrimaryLabel;
+    private string busyLabel = "";
+    public string ConnectLabel => IsBusy ? busyLabel : Hero.PrimaryLabel;
     public ICommand RedeemCommand { get; }
     public ICommand ConnectCommand { get; }
     public bool BrowserWarningShown => snapshot.Message.Contains(ClientController.BrowserWarningMarker, StringComparison.Ordinal);
@@ -345,7 +346,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private async Task RunAsync(Func<Task> action)
     {
         if (disposed) return;
-        IsBusy = true; Refresh();
+        busyLabel = Hero.BusyLabel; IsBusy = true; Refresh();
         try { await action(); }
         catch (OperationCanceledException) when (disposed) { }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
