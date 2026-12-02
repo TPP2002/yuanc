@@ -11,7 +11,7 @@ public sealed class WfpPlannerTests
         WfpPlanner.PlanGlobal([IPAddress.Parse("192.0.2.8")], ProgramPath, 24443, 443, auth);
 
     [Fact]
-    public void GlobalHasExactlyTwentyTwoInContractOrder()
+    public void GlobalHasExactlyTwentyFourInContractOrder()
     {
         var names = new[] {
             "Loopback-ConnectV4", "Loopback-ConnectV6", "Loopback-AcceptV4", "Loopback-AcceptV6",
@@ -19,6 +19,7 @@ public sealed class WfpPlannerTests
             "Lan-ConnectV4", "Lan-ConnectV6", "Lan-AcceptV4", "Lan-AcceptV6",
             "Dhcp-ConnectV4", "Dhcp-AcceptV4", "Node-Tcp", "Node-Udp",
             "Block-ConnectV4", "Block-ConnectV6", "Block-AcceptV4", "Block-AcceptV6",
+            "TunExit-ConnectV4", "TunExit-ConnectV6",
             "Dns53-ConnectV4", "Dns53-ConnectV6" };
         Assert.Equal(names.Select(n => "YuanC-WFP-" + n), Plan().Select(f => f.Name));
     }
@@ -28,7 +29,7 @@ public sealed class WfpPlannerTests
     {
         var auth = new AuthEndpoint(IPAddress.Parse("192.0.2.9"), 8443, Path.GetFullPath("service.exe"));
         var plan = Plan(auth);
-        Assert.Equal(23, plan.Count);
+        Assert.Equal(25, plan.Count);
         Assert.Equal("YuanC-WFP-Node-Udp", plan[15].Name);
         Assert.Equal(new WfpFilterSpec("YuanC-WFP-Auth", WfpLayer.ConnectV4, WfpAction.Permit, 12,
             auth.Program, plan[16].RemoteAddresses, Protocol: "TCP", RemotePort: 8443), plan[16]);
@@ -53,7 +54,7 @@ public sealed class WfpPlannerTests
     public void BlocksAreUnconditionalAndPermitsHaveHigherWeight()
     {
         var plan = Plan();
-        Assert.Equal(6, plan.Count(f => f.Action == WfpAction.Block));
+        Assert.Equal(8, plan.Count(f => f.Action == WfpAction.Block));
         foreach (var rule in plan.Where(f => f.Name.StartsWith("YuanC-WFP-Block-", StringComparison.Ordinal)))
             Assert.Equal(new WfpFilterSpec(rule.Name, rule.Layer, WfpAction.Block, 0), rule);
         foreach (var rule in plan.Where(f => f.Action == WfpAction.Permit))
@@ -85,11 +86,84 @@ public sealed class WfpPlannerTests
     }
 
     [Fact]
+    public void TunExitBlocksTunnelSourceOnPhysicalInterfaces()
+    {
+        var plan = Plan();
+        var exits = plan.Where(f => f.Name.Contains("TunExit-")).ToArray();
+        Assert.Equal(2, exits.Length);
+        Assert.Equal(new[] { "YuanC-WFP-TunExit-ConnectV4", "YuanC-WFP-TunExit-ConnectV6" }, exits.Select(f => f.Name));
+        Assert.Equal(new[] { WfpLayer.ConnectV4, WfpLayer.ConnectV6 }, exits.Select(f => f.Layer));
+        Assert.Equal(new[] { "172.19.0.1", "fdfe:dcba:9876::1" }, exits.Select(f => f.LocalAddress));
+        foreach (var rule in exits)
+        {
+            Assert.Equal(WfpAction.Block, rule.Action);
+            Assert.Equal(13, rule.Weight);
+            Assert.Equal(WfpPlanner.TunExitBlockWeight, rule.Weight);
+            Assert.Equal(new[] { 6, 23, 71, 131, 243, 244 }, rule.NextHopInterfaceTypes);
+            Assert.Null(rule.AppPath);
+            Assert.Null(rule.RemoteAddresses);
+            Assert.Null(rule.Protocol);
+            Assert.Null(rule.LocalPort);
+            Assert.Null(rule.RemotePort);
+            Assert.False(rule.Loopback);
+        }
+        Assert.True(WfpPlanner.TunExitBlockWeight > WfpPlanner.ExactPermitWeight);
+        // 本产品的隧道网卡是 53、回环是 24,都不在名单里。
+        Assert.DoesNotContain(53, WfpPlanner.TunExitInterfaceTypes);
+        Assert.DoesNotContain(24, WfpPlanner.TunExitInterfaceTypes);
+    }
+
+    [Fact]
+    public void AppsTunExitIsScopedToEachProgram()
+    {
+        var paths = new[] { ProgramPath, Path.GetFullPath("browser.exe") };
+        var plan = WfpPlanner.PlanApps(paths);
+        var exits = plan.Where(f => f.Name.Contains("TunExit-")).ToArray();
+        Assert.Equal(4, exits.Length);
+        for (var i = 0; i < 2; i++)
+        {
+            var mine = exits.Skip(i * 2).Take(2).ToArray();
+            Assert.Equal(new[] { "YuanC-WFP-App" + (i + 1) + "-TunExit-ConnectV4", "YuanC-WFP-App" + (i + 1) + "-TunExit-ConnectV6" },
+                mine.Select(f => f.Name));
+            Assert.Equal(new[] { WfpLayer.ConnectV4, WfpLayer.ConnectV6 }, mine.Select(f => f.Layer));
+            Assert.Equal(new[] { "172.19.0.1", "fdfe:dcba:9876::1" }, mine.Select(f => f.LocalAddress));
+            Assert.All(mine, f => Assert.Equal(paths[i], f.AppPath));
+            foreach (var rule in mine)
+            {
+                Assert.Equal(WfpAction.Block, rule.Action);
+                Assert.Equal(13, rule.Weight);
+                Assert.Equal(new[] { 6, 23, 71, 131, 243, 244 }, rule.NextHopInterfaceTypes);
+            }
+        }
+    }
+
+    [Fact]
+    public void EveryTunPermitHasAMatchingExitBlock()
+    {
+        var expects = new List<IReadOnlyList<WfpFilterSpec>>
+        {
+            Plan(),
+            WfpPlanner.PlanApps([ProgramPath, Path.GetFullPath("browser.exe")])
+        };
+        foreach (var plan in expects)
+        {
+            var permits = plan.Where(f => f.Action == WfpAction.Permit && f.LocalAddress is not null
+                && f.Layer is WfpLayer.ConnectV4 or WfpLayer.ConnectV6).ToArray();
+            Assert.NotEmpty(permits);
+            foreach (var permit in permits)
+                Assert.True(plan.Any(f => f.Action == WfpAction.Block && f.Layer == permit.Layer
+                        && f.LocalAddress == permit.LocalAddress && f.AppPath == permit.AppPath
+                        && f.Weight > permit.Weight && f.NextHopInterfaceTypes is not null),
+                    "缺少与之对应的出口阻断:" + permit.Name);
+        }
+    }
+
+    [Fact]
     public void AppsPlanHasNoDnsBlock()
     {
         var plan = WfpPlanner.PlanApps([ProgramPath, Path.GetFullPath("browser.exe")]);
         Assert.DoesNotContain(plan, f => f.Name.Contains("Dns53"));
-        Assert.All(plan, f => Assert.Contains(f.Weight, new byte[] { 0, 10 }));
+        Assert.All(plan, f => Assert.Contains(f.Weight, new byte[] { 0, 10, 13 }));
     }
 
     [Fact]
@@ -105,17 +179,18 @@ public sealed class WfpPlannerTests
     }
 
     [Fact]
-    public void AppsHaveSixRulesEachAndNoGlobalBlock()
+    public void AppsHaveEightRulesEachAndNoGlobalBlock()
     {
         var paths = new[] { ProgramPath, Path.GetFullPath("browser.exe") };
         var plan = WfpPlanner.PlanApps(paths);
-        Assert.Equal(12, plan.Count);
+        Assert.Equal(16, plan.Count);
         for (var i = 0; i < 2; i++)
         {
-            var rules = plan.Skip(i * 6).Take(6).ToArray();
+            var rules = plan.Skip(i * 8).Take(8).ToArray();
             Assert.All(rules, f => Assert.Equal(paths[i], f.AppPath));
-            Assert.Equal(new[] { WfpLayer.ConnectV4, WfpLayer.ConnectV4, WfpLayer.ConnectV4, WfpLayer.ConnectV6, WfpLayer.ConnectV6, WfpLayer.ConnectV6 }, rules.Select(f => f.Layer));
-            Assert.All(rules.Where(f => f.Action == WfpAction.Block), f => Assert.Equal(new WfpFilterSpec(f.Name, f.Layer, WfpAction.Block, 0, paths[i]), f));
+            Assert.Equal(new[] { WfpLayer.ConnectV4, WfpLayer.ConnectV4, WfpLayer.ConnectV4, WfpLayer.ConnectV4, WfpLayer.ConnectV6, WfpLayer.ConnectV6, WfpLayer.ConnectV6, WfpLayer.ConnectV6 }, rules.Select(f => f.Layer));
+            // 带网卡类型的 TunExit 阻断不在此列。
+            Assert.All(rules.Where(f => f.Action == WfpAction.Block && !f.Name.Contains("TunExit-")), f => Assert.Equal(new WfpFilterSpec(f.Name, f.Layer, WfpAction.Block, 0, paths[i]), f));
         }
         Assert.Throws<ArgumentException>(() => WfpPlanner.PlanApps(Enumerable.Repeat(ProgramPath, 2081).ToArray()));
         Assert.Throws<ArgumentException>(() => WfpPlanner.PlanApps([]));
@@ -126,8 +201,8 @@ public sealed class WfpPlannerTests
     public void AppsAcceptsLargeFilterProgramList()
     {
         var programs = Enumerable.Range(1, 100).Select(i => Path.GetFullPath($"app{i}.exe")).ToArray();
-        Assert.Equal(600, WfpPlanner.PlanApps(programs).Count);
-        Assert.Equal(2080 * 6, WfpPlanner.PlanApps(Enumerable.Repeat(ProgramPath, 2080).ToArray()).Count);
+        Assert.Equal(800, WfpPlanner.PlanApps(programs).Count);
+        Assert.Equal(2080 * 8, WfpPlanner.PlanApps(Enumerable.Repeat(ProgramPath, 2080).ToArray()).Count);
         var empty = Assert.Throws<ArgumentException>(() => WfpPlanner.PlanApps([]));
         Assert.Equal("仅指定程序模式必须提供 1 到 2080 个程序的绝对路径。", empty.Message);
         Assert.Throws<ArgumentException>(() => WfpPlanner.PlanApps(Enumerable.Repeat(ProgramPath, 2081).ToArray()));

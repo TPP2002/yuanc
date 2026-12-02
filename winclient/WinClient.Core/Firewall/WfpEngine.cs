@@ -156,6 +156,15 @@ public sealed class WfpEngine(Guid providerKey, Guid sublayerKey, string display
         }
         if (spec.LocalAddress is not null)
             conditions.Add(Address(FWPM_CONDITION_IP_LOCAL_ADDRESS, spec.LocalAddress, spec.Layer, memory));
+        if (spec.NextHopInterfaceTypes is not null)
+        {
+            if (spec.Layer is not (WfpLayer.ConnectV4 or WfpLayer.ConnectV6))
+                throw new ArgumentException("过滤网卡类型只能用在出站层。");
+            if (spec.NextHopInterfaceTypes.Length == 0) throw new ArgumentException("过滤网卡类型不能为空。");
+            // 同字段连续排列，系统按或匹配这些网卡类型。
+            foreach (var type in spec.NextHopInterfaceTypes)
+                conditions.Add(Condition(FWPM_CONDITION_NEXTHOP_INTERFACE_TYPE, FWP_UINT32, new() { uint32 = (uint)type }));
+        }
         if (spec.Protocol is not null)
             conditions.Add(Condition(FWPM_CONDITION_IP_PROTOCOL, FWP_UINT8, new() { uint8 = spec.Protocol switch
             {

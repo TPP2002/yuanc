@@ -43,6 +43,7 @@ internal static class WfpNative
     internal static readonly Guid FWPM_CONDITION_IP_LOCAL_PORT = new("0c1ba1af-5765-453f-af22-a8f791ac775b"); // um/fwpmu.h
     internal static readonly Guid FWPM_CONDITION_IP_REMOTE_PORT = new("c35a604d-d22b-4e1a-91b4-68f674ee674b"); // um/fwpmu.h
     internal static readonly Guid FWPM_CONDITION_FLAGS = new("632ce23b-5167-435c-86d7-e903684aa80c"); // um/fwpmu.h
+    internal static readonly Guid FWPM_CONDITION_NEXTHOP_INTERFACE_TYPE = new("97537c6c-d9a3-4767-a381-e942675cd920"); // um/fwpmu.h
 
     // shared/fwptypes.h：指针与小整数共用联合体，自动按当前进程指针宽度对齐。
     [StructLayout(LayoutKind.Explicit)]
