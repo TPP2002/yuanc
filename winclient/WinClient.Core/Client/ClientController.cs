@@ -276,7 +276,7 @@ public sealed class ClientController : IDisposable
             // 连接过程会更新消息；保留重启时的保护提示，不覆盖既有失败原因。
             if (!message.Contains("保持", StringComparison.Ordinal))
             {
-                message = protectionNotice + " " + message;
+                message = (machine.State == ConnectionState.Connected ? "后台服务已重新启动，断网保护保持，连接已恢复。" : protectionNotice) + " " + message;
                 Publish();
             }
             return;
@@ -511,6 +511,7 @@ public sealed class ClientController : IDisposable
         await gate.WaitAsync();
         try
         {
+            var appliedBefore = environmentApplied;
             environmentSettings?.WriteEnabled(enabled);
             if (environment is null) return;
             if (!enabled && environmentApplied)
@@ -522,6 +523,12 @@ public sealed class ClientController : IDisposable
             else if (enabled && machine.State == ConnectionState.Connected && !environmentApplied)
                 await ApplyEnvironmentAsync();
             else environmentStatus = !enabled ? "未启用" : environmentApplied ? "已切换到澳洲时区与浏览器策略" : "未应用";
+            // 自检明细跟着出口核验一起刷新;换一个周期,旧周期排着的那次到点自行作废。
+            if (environmentApplied != appliedBefore && machine.State == ConnectionState.Connected && exitCycle is not null)
+            {
+                exitCycle = new object();
+                ScheduleExitCheck(ExitCheckDelay, exitCycle, 1);
+            }
         }
         catch (Exception ex) when (IsOperational(ex))
         {

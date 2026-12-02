@@ -793,6 +793,51 @@ public sealed class ControllerTests
     }
 
     [Fact]
+    public async Task EnvironmentToggleReschedulesSelfCheck()
+    {
+        var order = new List<string>();
+        var timers = new Timers();
+        var settings = new MemoryEnvironmentSettings { Enabled = false };
+        var reports = new List<EnvironmentReport>();
+        var probe = new ScriptedProbe(Enumerable.Repeat<IPAddress?>(IPAddress.Parse(TestData.Node().Host), 4).ToArray());
+        using var controller = new ClientController(new PairingSessionSource(PairingTests.ValidPairing()),
+            new Firewall(order), new Tunnel(order), Path.GetFullPath("fake.exe"), TestData.Device, timers.Delay,
+            exitProbe: probe, environment: new FakeEnvironment(order), environmentSettings: settings,
+            ipv6Probe: new ScriptedIpv6(false), reportSink: reports.Add,
+            adapterProbe: new StaticAdapterProbe(TunAdapters)) { DelayWithPurposeAsync = timers.Delay };
+        controller.Changed += _ => Interlocked.Increment(ref timers.Published);
+
+        // 未连接时切换开关不新增出口核验计时。
+        await controller.SetEnvironmentEnabledAsync(true);
+        await controller.SetEnvironmentEnabledAsync(false);
+        Assert.Empty(timers.For("出口核验"));
+
+        await controller.ConnectAsync();
+        await FireAndPublish(controller, timers, "出口核验", TimeSpan.FromSeconds(3));
+        var first = Assert.Single(reports);
+        Assert.Equal("环境一致性未启用", first.Items.Single(item => item.Name == "系统时区").Detail);
+        var before = timers.For("出口核验").Length;
+
+        // 打开开关:立刻多排一次首轮核验,不用等下一轮。
+        await controller.SetEnvironmentEnabledAsync(true);
+        var scheduled = timers.For("出口核验");
+        Assert.Equal(before + 1, scheduled.Length);
+        Assert.Equal(ClientController.ExitCheckDelay, scheduled.Last());
+
+        var calls = probe.Calls;
+        await FireAndPublish(controller, timers, "出口核验", TimeSpan.FromSeconds(3));
+        Assert.Equal(calls + 1, probe.Calls);
+        Assert.Equal(2, reports.Count);
+        Assert.NotEqual("环境一致性未启用", reports.Last().Items.Single(item => item.Name == "系统时区").Detail);
+
+        // 旧周期排着的那次到点作废,不再探测。
+        calls = probe.Calls;
+        await FireAndPublish(controller, timers, "出口核验", TimeSpan.FromMinutes(5));
+        Assert.Equal(calls, probe.Calls);
+        Assert.Equal(2, reports.Count);
+    }
+
+    [Fact]
     public async Task EnvironmentRestoreFailureDoesNotUndoCompletedDisconnect()
     {
         var order = new List<string>();
@@ -1423,6 +1468,23 @@ public sealed class ControllerTests
         Assert.Equal(ConnectionState.Connected, controller.Snapshot.State);
         Assert.Contains(snapshots, snapshot => snapshot.Message == "后台服务已重新启动，断网保护保持，正在恢复连接。");
         Assert.All(snapshots, snapshot => Assert.True(snapshot.ProtectionActive));
+    }
+
+    [Fact]
+    public async Task KeptProtectionNoticeSwitchesAfterReconnect()
+    {
+        var order = new List<string>();
+        var firewall = new Firewall(order) { HasPendingState = true };
+        using var controller = new ClientController(new PairingSessionSource(PairingTests.ValidPairing()),
+            firewall, new Tunnel(order), Path.GetFullPath("fake.exe"), TestData.Device);
+        var snapshots = new List<ClientSnapshot>();
+        controller.Changed += snapshots.Add;
+        await controller.InitializeAsync(autoConnect: true, keepProtection: true);
+        Assert.Equal(ConnectionState.Connected, controller.Snapshot.State);
+        Assert.Contains("连接已恢复。", controller.Snapshot.Message);
+        Assert.DoesNotContain("正在恢复连接", controller.Snapshot.Message);
+        // 连接过程中仍先显示旧的恢复提示。
+        Assert.Contains(snapshots, snapshot => snapshot.Message == "后台服务已重新启动，断网保护保持，正在恢复连接。");
     }
 
     [Fact]
