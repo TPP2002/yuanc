@@ -105,7 +105,8 @@ public sealed class ClientRuntime : IClientFacade, IDisposable
                 reaper: testBuild ? null : new ConnectionReaper(new SystemTcpTable()),
                 addressChanges: testBuild ? null : new SystemAddressChangeSource(),
                 proxyProbe: new RegistryProxySettingsProbe(),
-                scopeResolver: path => AppScopeResolver.Resolve(path, AppScopeResolver.SystemFolders(), new SystemAppScopeFileSystem()))
+                scopeResolver: path => AppScopeResolver.Resolve(path, AppScopeResolver.SystemFolders(), new SystemAppScopeFileSystem()),
+                tunnelHealth: new SystemTunnelHealthProbe())
                 { Journal = connectLog.Write, TestBuild = testBuild };
             return new(controller, firewall, http, pairingStore, log, storeRoot, scope, wfp, testBuild, transport);
         }

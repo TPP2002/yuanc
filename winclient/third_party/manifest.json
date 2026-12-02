@@ -2,12 +2,12 @@
   "items": [
     {
       "name": "sing-box",
-      "version": "1.13.21",
-      "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-windows-amd64.zip",
-      "zip_sha256": "a03291793d3a3c6e266447a58140657ac099ff278abf3b8ff678932356a62ced",
-      "zip_member": "sing-box-1.13.21-windows-amd64/sing-box.exe",
+      "version": "1.14.7",
+      "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-windows-amd64.zip",
+      "zip_sha256": "61b1041bf371c8c275fca15987419110a1a4f4fae3221d89b40c6b4b84cb9924",
+      "zip_member": "sing-box-1.14.7-windows-amd64/sing-box.exe",
       "file": "sing-box.exe",
-      "file_sha256": "ccb2fad603c89efcbc14358ab40b2c7000a5bb4e3bffa170d5c355cda90757ba"
+      "file_sha256": "314ef85ceff7a847c8c44d99cbfabfb906b1c00e227655ad38b1dbbb2aa563a3"
     },
     {
       "name": "wintun",
