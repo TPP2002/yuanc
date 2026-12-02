@@ -60,6 +60,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         set { if (value && !RoutingIsApps) _ = RunAsync(() => SendAsync("set_routing", mode: "apps", apps: snapshot.RoutingApps)); }
     }
     public IReadOnlyList<string> RoutingApps => snapshot.RoutingApps;
+    public bool RoutingChildren
+    {
+        get => snapshot.RoutingChildren;
+        set { if (value != snapshot.RoutingChildren) _ = RunAsync(() => SendAsync("set_routing", mode: snapshot.RoutingMode, apps: snapshot.RoutingApps, children: value)); }
+    }
+    public IReadOnlyList<string> RoutingLearned => snapshot.RoutingLearned;
     private string? selectedRoutingApp;
     public string? SelectedRoutingApp
     {
@@ -335,9 +341,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public Task ConnectFromTrayAsync() => CanUseConnection ? RunAsync(() => SendAsync("connect")) : Task.CompletedTask;
     public Task DisconnectFromTrayAsync() => CanUseConnection ? RunAsync(() => SendAsync("disconnect")) : Task.CompletedTask;
     private async Task SendAsync(string op, string? code = null, string? pairingJson = null, bool? enabled = null,
-        string? mode = null, string[]? apps = null)
+        string? mode = null, string[]? apps = null, bool? children = null)
     {
-        var response = await (client ?? throw new IOException()).SendAsync(op, code, pairingJson, lifetime.Token, enabled, mode, apps);
+        var response = await (client ?? throw new IOException()).SendAsync(op, code, pairingJson, lifetime.Token, enabled, mode, apps, children);
         if (response.Snapshot is not null) UpdateProtocol(response.Snapshot);
         if (!response.Ok)
         {
@@ -518,6 +524,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         Notify(nameof(ConnectionDisabledReason)); Notify(nameof(PairingDisabledReason)); Notify(nameof(ClearPairingDisabledReason));
         Notify(nameof(RoutingIsGlobal)); Notify(nameof(RoutingIsApps));
         Notify(nameof(RoutingApps)); Notify(nameof(CanChangeRouting));
+        Notify(nameof(RoutingChildren)); Notify(nameof(RoutingLearned));
         if (selectedRoutingApp is not null && !RoutingApps.Contains(selectedRoutingApp)) selectedRoutingApp = null;
         Notify(nameof(SelectedRoutingApp));
         if (observedSelfCheckStatus != SelfCheckStatus)

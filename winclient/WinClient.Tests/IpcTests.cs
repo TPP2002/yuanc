@@ -15,6 +15,37 @@ namespace WinClient.Tests;
 public sealed class IpcTests
 {
     [Fact]
+    public async Task RoutingChildrenIsForwardedToFacade()
+    {
+        using var temp = new TempDirectory();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var facade = new FakeFacade();
+        var server = new ControlServer(facade, new DesiredStateStore(temp.Path));
+        var (peer, host) = DuplexStream.Pair();
+        var serving = server.ServeAsync(host, stop.Token);
+        using (var client = new ControlClient(peer))
+        {
+            var response = await client.SendAsync("set_routing", mode: "apps", apps: [RoutingTests.Chrome], children: false, cancellationToken: stop.Token);
+            Assert.True(response.Ok);
+            Assert.False(facade.Children);
+        }
+        await serving.WaitAsync(stop.Token);
+    }
+    [Fact]
+    public void ChildrenAndLearnedRoundTripAndOldSnapshotsDefault()
+    {
+        var value = new ClientSnapshot(ConnectionState.Disconnected, "", "", false)
+            { RoutingChildren = false, RoutingLearned = [RoutingTests.Chrome] };
+        var json = ControlProtocol.Encode(new ControlResponse(1, true, Snapshot: value));
+        ClientSnapshot restored = ControlProtocol.DecodeResponse(json).Snapshot!;
+        Assert.False(restored.RoutingChildren);
+        Assert.Equal(value.RoutingLearned, restored.RoutingLearned);
+        var old = ControlProtocol.DecodeResponse("{\"id\":1,\"ok\":true,\"snapshot\":{\"state\":\"Disconnected\",\"status\":\"\",\"message\":\"\",\"protection_active\":false}}").Snapshot!;
+        Assert.True(old.RoutingChildren);
+        Assert.Empty(old.RoutingLearned);
+        Assert.False(ControlProtocol.DecodeRequest(ControlProtocol.Encode(new ControlRequest(1, "set_routing", Children: false))).Children);
+    }
+    [Fact]
     public async Task TrustedCallerCanRestoreEnvironmentAndReceivesSnapshot()
     {
         using var temp = new TempDirectory();
@@ -632,6 +663,9 @@ public sealed class IpcTests
 
     private sealed class FakeFacade : IClientFacade
     {
+        public bool? Children { get; private set; }
+        public Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren)
+        { Children = includeChildren; return SetRoutingAsync(mode, apps); }
         public Task RestoreEnvironmentAsync() { Actions.Add("restore_environment"); return Task.CompletedTask; }
         public Task SetRoutingAsync(string mode, IReadOnlyList<string> apps)
         {

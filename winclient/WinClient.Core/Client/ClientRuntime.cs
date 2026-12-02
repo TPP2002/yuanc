@@ -39,6 +39,7 @@ public sealed class ClientRuntime : IClientFacade, IDisposable
     public Task ConnectAsync() => Controller.ConnectAsync();
     public Task DisconnectAsync() => Controller.DisconnectAsync();
     public Task SetRoutingAsync(string mode, IReadOnlyList<string> apps) => Controller.SetRoutingAsync(mode, apps);
+    public Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren) => Controller.SetRoutingAsync(mode, apps, includeChildren);
     public Task SetEnvironmentEnabledAsync(bool enabled) => Controller.SetEnvironmentEnabledAsync(enabled);
     public Task RestoreEnvironmentAsync() => Controller.ForceRestoreEnvironmentAsync();
     public Task RedeemAsync(string code) => Controller.RedeemAsync(code);
@@ -106,7 +107,10 @@ public sealed class ClientRuntime : IClientFacade, IDisposable
                 addressChanges: testBuild ? null : new SystemAddressChangeSource(),
                 proxyProbe: new RegistryProxySettingsProbe(),
                 scopeResolver: path => AppScopeResolver.Resolve(path, AppScopeResolver.SystemFolders(), new SystemAppScopeFileSystem()),
-                tunnelHealth: new SystemTunnelHealthProbe())
+                tunnelHealth: new SystemTunnelHealthProbe(),
+                children: new ChildProgramGuard(new SystemProcessSnapshot(), new LearnedProgramStore(),
+                    Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                    [Path.GetDirectoryName(Environment.ProcessPath ?? "") ?? "", Path.GetDirectoryName(program) ?? ""]))
                 { Journal = connectLog.Write, TestBuild = testBuild };
             return new(controller, firewall, http, pairingStore, log, storeRoot, scope, wfp, testBuild, transport);
         }

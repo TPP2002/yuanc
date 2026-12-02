@@ -30,6 +30,9 @@ public sealed record ClientSnapshot(ConnectionState State, string Status, string
     public string SelfCheckStatus { get; init; } = "未检测";
     public string RoutingMode { get; init; } = "global";
     public string[] RoutingApps { get; init; } = [];
+    public bool RoutingChildren { get; init; } = true;
+    private readonly string[] routingLearned = [];
+    public string[] RoutingLearned { get => routingLearned; init => routingLearned = value.Length == 0 ? [] : value; }
 }
 
 /// <summary>Owns the serialized user flow, effects and session lifetime; no UI dependencies.</summary>
@@ -76,6 +79,8 @@ public sealed class ClientController : IDisposable
     private readonly IRoutingSettingsStore? routingSettings;
     private readonly string serviceProcessPath;
     private RoutingPolicy activeRouting = RoutingPolicy.Global;
+    private readonly ChildProgramGuard? children;
+    private bool ChildrenOn => children is not null && activeRouting.Mode == RoutingMode.Apps && activeRouting.IncludeChildren;
     private readonly Func<string, AppScope> scopeResolver;
     private IReadOnlyList<AppScope> activeScopes = [];
     private string selfCheckStatus = "未检测";
@@ -143,7 +148,8 @@ public sealed class ClientController : IDisposable
             return new(machine.State, machine.StatusText, message, protection)
             { Mode = sessionSource?.Mode ?? "未配置", ExitStatus = exitStatus, ExitIp = exitIp, GuardStatus = guardStatus,
                 EnvironmentEnabled = environmentSettings?.Read().Enabled ?? true, EnvironmentStatus = environmentStatus,
-                SelfCheckStatus = selfCheckStatus, RoutingMode = ModeName(routing), RoutingApps = routing.Apps.ToArray() };
+                SelfCheckStatus = selfCheckStatus, RoutingMode = ModeName(routing), RoutingApps = routing.Apps.ToArray(),
+                RoutingChildren = routing.IncludeChildren, RoutingLearned = routing.Mode == RoutingMode.Apps && routing.IncludeChildren ? children?.Learned.ToArray() ?? [] : [] };
         }
     }
     private static string ModeName(RoutingPolicy policy) => policy.Mode == RoutingMode.Apps ? "apps" : "global";
@@ -156,12 +162,12 @@ public sealed class ClientController : IDisposable
         IRoutingSettingsStore? routingSettings = null, string? serviceProcessPath = null, IAdapterProbe? adapterProbe = null,
         IBrowserProcessProbe? browserProbe = null, INicGuard? nicGuard = null, IConnectionReaper? reaper = null,
         Func<string, AppScope>? scopeResolver = null, IProxySettingsProbe? proxyProbe = null,
-        IAddressChangeSource? addressChanges = null, ITunnelHealthProbe? tunnelHealth = null)
+        IAddressChangeSource? addressChanges = null, ITunnelHealthProbe? tunnelHealth = null, ChildProgramGuard? children = null)
         : this(auth is null ? null : new AuthServerSessionSource(auth, credentials), firewall, tunnel, program, device,
             authEndpoint: authEndpoint, exitProbe: exitProbe, environment: environment, environmentSettings: environmentSettings,
             ipv6Probe: ipv6Probe, reportSink: reportSink, routingSettings: routingSettings, serviceProcessPath: serviceProcessPath, adapterProbe: adapterProbe,
             browserProbe: browserProbe, nicGuard: nicGuard, reaper: reaper, scopeResolver: scopeResolver, proxyProbe: proxyProbe,
-            addressChanges: addressChanges, tunnelHealth: tunnelHealth) { }
+            addressChanges: addressChanges, tunnelHealth: tunnelHealth, children: children) { }
 
     public ClientController(ISessionSource? sessionSource, IKillSwitch firewall,
         ITunnelTransport tunnel, string program, DeviceInfo device, Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
@@ -171,11 +177,25 @@ public sealed class ClientController : IDisposable
         IRoutingSettingsStore? routingSettings = null, string? serviceProcessPath = null, IAdapterProbe? adapterProbe = null,
         IBrowserProcessProbe? browserProbe = null, INicGuard? nicGuard = null, IConnectionReaper? reaper = null,
         Func<string, AppScope>? scopeResolver = null, IProxySettingsProbe? proxyProbe = null,
-        IAddressChangeSource? addressChanges = null, ITunnelHealthProbe? tunnelHealth = null)
+        IAddressChangeSource? addressChanges = null, ITunnelHealthProbe? tunnelHealth = null, ChildProgramGuard? children = null)
     {
         this.scopeResolver = scopeResolver ?? AppScope.Exact;
         this.nicGuard = nicGuard;
         this.reaper = reaper;
+        this.children = children;
+        if (children is not null)
+        {
+            children.Extend = firewall.ExtendApps;
+            children.Reset = paths =>
+            {
+                var current = session;
+                if (current is null || reaper is null) return;
+                try { reaper.Reap(new ReapPolicy(true, paths, program, NodeIps(current), this.sessionSource is AuthServerSessionSource ? authEndpoint : null) { IncludeTunnel = true }); }
+                catch (Exception ex) when (IsOperational(ex)) { }
+            };
+            children.Journal = WriteJournal;
+            children.Changed = Publish;
+        }
         this.sessionSource = sessionSource;
         this.delayAsync = delayAsync ?? ((delay, token) => Task.Delay(delay, token));
         this.firewall = firewall;
@@ -379,6 +399,7 @@ public sealed class ClientController : IDisposable
             activeScopes = activeRouting.Mode == RoutingMode.Apps ? activeRouting.Apps.Select(scopeResolver).ToArray() : [];
             if (firewall.HasPendingState && (firewall.PendingMode ?? "global") != ModeName(activeRouting))
             { message = "上次的断网保护记录与当前代理范围不一致,请先用原来的代理范围连接并正常断开,或重启后台服务后再试。"; WriteJournal("连接未开始：恢复记录与代理范围不一致"); return; }
+            if (ChildrenOn) children!.Begin(activeScopes);
             if (nicGuard is not null)
             {
                 string? publicAdapter;
@@ -466,7 +487,7 @@ public sealed class ClientController : IDisposable
         finally { Publish(); gate.Release(); }
     }
 
-    public async Task SetRoutingAsync(string mode, IReadOnlyList<string> apps)
+    public async Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren = null)
     {
         await gate.WaitAsync();
         try
@@ -476,10 +497,11 @@ public sealed class ClientController : IDisposable
             if (firewall.HasPendingState)
             { message = "断网保护的恢复记录尚在,请先连接并正常断开后再更改代理范围。"; return; }
             RoutingPolicy policy;
-            try { policy = RoutingPolicy.Create(mode, apps); }
+            try { policy = RoutingPolicy.Create(mode, apps, includeChildren ?? routingSettings?.Read().IncludeChildren ?? true); }
             catch (ArgumentException ex) { message = ex.Message; return; }
             if (routingSettings is null) { message = "代理范围设置不可用,请联系管理员。"; return; }
             routingSettings.Write(policy);
+            children?.Configure(policy);
             message = policy.Mode == RoutingMode.Global ? "代理范围已更新:全部流量" : $"代理范围已更新:仅 {policy.Apps.Count} 个指定程序";
         }
         catch (Exception ex) when (IsOperational(ex)) { message = "代理范围保存失败,请联系管理员。"; }
@@ -698,14 +720,17 @@ public sealed class ClientController : IDisposable
 
     private System.Text.Json.JsonElement RenderedConfiguration(SessionResponse value) =>
         RoutingRenderer.Render(LocalConfigRenderer.Render(value.Node), activeRouting, serviceProcessPath,
-            sessionSource is AuthServerSessionSource ? authEndpoint : null, ScopePatterns());
+            sessionSource is AuthServerSessionSource ? authEndpoint : null, ScopePatterns(), ChildrenOn ? children!.RuleSetPath : null);
 
     private string[]? ScopePatterns() => activeRouting.Mode == RoutingMode.Apps ? activeScopes.Select(scope => scope.Pattern).ToArray() : null;
 
     /// <summary>全部名单项连带范围内的程序文件并集(不分大小写去重),给过滤层与连接清理使用。</summary>
     private string[] ScopeExecutables() => activeScopes.SelectMany(scope => scope.Executables).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-    private Task ApplyAppsAsync() => firewall.ApplyAppsAsync(activeRouting.Apps, ScopeExecutables());
+    private string[] FilterExecutables() => ScopeExecutables().Concat(ChildrenOn ? children!.Learned : [])
+        .Distinct(StringComparer.OrdinalIgnoreCase).Take(2080).ToArray();
+
+    private Task ApplyAppsAsync() => firewall.ApplyAppsAsync(activeRouting.Apps, FilterExecutables());
 
     private static DateTimeOffset Expiry(SessionResponse value) =>
         value.SessionExpiresAt < value.AccountExpiresAt ? value.SessionExpiresAt : value.AccountExpiresAt;
@@ -901,6 +926,7 @@ public sealed class ClientController : IDisposable
             patrolCycle = new object();
             SchedulePatrol(patrolCycle);
         }
+        if (protection && ChildrenOn && !disposed) children!.Start(); else children?.Stop();
     }
 
     private void ScheduleExitCheck(TimeSpan wait, object cycle, int attempt)
@@ -1082,7 +1108,7 @@ public sealed class ClientController : IDisposable
         var union = fresh.SelectMany(scope => scope.Executables).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var added = union.Count(path => !known.Contains(path));
         if (added == 0) return null;
-        await firewall.ApplyAppsAsync(activeRouting.Apps, union);
+        await firewall.ApplyAppsAsync(activeRouting.Apps, union.Concat(ChildrenOn ? children!.Learned : []).Distinct(StringComparer.OrdinalIgnoreCase).Take(2080).ToArray());
         activeScopes = fresh;
         return $"已为新出现的 {added} 个程序文件补上保护";
     }
@@ -1203,7 +1229,7 @@ public sealed class ClientController : IDisposable
         try
         {
             var report = reaper.Reap(new ReapPolicy(activeRouting.Mode == RoutingMode.Apps,
-                activeRouting.Mode == RoutingMode.Apps ? ScopeExecutables() : activeRouting.Apps, program,
+                activeRouting.Mode == RoutingMode.Apps ? FilterExecutables() : activeRouting.Apps, program,
                 NodeIps(session!), sessionSource is AuthServerSessionSource ? authEndpoint : null));
             if (report.Failed + report.Remaining > 0)
                 reapWarning = $"有 {Math.Max(report.Failed, report.Remaining)} 条连接前建立的连接未能重置,相关软件可能仍走原网络,请重启这些软件。";
@@ -1500,6 +1526,7 @@ public sealed class ClientController : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        children?.Dispose();
         lifetime.Cancel();
         patrolLifetime.Cancel();
         Interlocked.Increment(ref generation);

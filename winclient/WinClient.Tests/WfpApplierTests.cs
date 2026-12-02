@@ -7,6 +7,64 @@ namespace WinClient.Tests;
 
 public sealed class WfpApplierTests
 {
+    [Fact]
+    public async Task ExtendInstallsOnlyChangedAppsAndRemoveClearsThem()
+    {
+        using var f = new Fixture();
+        var root = Path.GetFullPath("root.exe");
+        var child = Path.GetFullPath("child.exe");
+        await f.Applier.ApplyAppsAsync([root]);
+        f.Order.Clear();
+        f.Applier.ExtendApps([child]);
+        Assert.Equal(new[] { "install" }, f.Order);
+        Assert.Contains(f.Engine.Policy, p => p.AppPath == child);
+        f.Order.Clear();
+        f.Applier.ExtendApps([child]);
+        Assert.Empty(f.Order);
+        await f.Applier.RemoveAsync();
+        await f.Applier.ApplyAppsAsync([root]);
+        Assert.DoesNotContain(f.Engine.Policy, p => p.AppPath == child);
+    }
+
+    [Fact]
+    public async Task ExtraIsRememberedInGlobalModeAndFailedInstallKeepsPatrolPolicy()
+    {
+        using var f = new Fixture();
+        var root = Path.GetFullPath("root.exe");
+        var child = Path.GetFullPath("child.exe");
+        await f.Applier.ApplyAsync(Ips, ProgramPath, 443);
+        f.Order.Clear();
+        f.Applier.ExtendApps([child]);
+        Assert.Empty(f.Order);
+        await f.Applier.ApplyAppsAsync([root]);
+        Assert.Contains(f.Engine.Policy, p => p.AppPath == child);
+        var previous = f.Engine.Policy.ToArray();
+        f.Engine.InstallError = Failure;
+        Assert.Throws<WfpException>(() => f.Applier.ExtendApps([Path.GetFullPath("other.exe")]));
+        f.Engine.InstallError = null;
+        f.Engine.Names = previous.Select(p => p.Name).ToArray();
+        f.Order.Clear();
+        Assert.Empty((await f.Applier.PatrolAsync([])).MissingRules);
+        Assert.Equal(new[] { "list", "script" }, f.Order);
+    }
+
+    [Fact]
+    public async Task ExtraIsLimitedToRemainingFilterCapacity()
+    {
+        using var f = new Fixture();
+        var root = Path.GetFullPath("root.exe");
+        var extra = Enumerable.Range(0, 2080).Select(i => Path.GetFullPath($"extra{i}.exe")).ToArray();
+        f.Applier.ExtendApps(extra);
+        await f.Applier.ApplyAppsAsync([root]);
+        var paths = f.Engine.Policy.Select(p => p.AppPath).Where(p => p is not null).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        Assert.Equal(2080, paths.Length);
+        Assert.Contains(root, paths);
+        Assert.Contains(extra[2078], paths);
+        Assert.DoesNotContain(extra[2079], paths);
+        f.Order.Clear();
+        f.Applier.ExtendApps(extra);
+        Assert.Empty(f.Order);
+    }
     private static readonly IPAddress[] Ips = [IPAddress.Parse("192.0.2.1")];
     private static string ProgramPath => Path.GetFullPath("kernel.exe");
     private static WfpException Failure => new("test", unchecked((int)0x80320001));

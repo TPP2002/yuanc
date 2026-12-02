@@ -10,7 +10,7 @@ using System.Reflection;
 namespace WinClient.Core.Ipc;
 
 public sealed record ControlRequest(long Id, string Op, string? Code = null, string? PairingJson = null, bool? Enabled = null,
-    string? Mode = null, string[]? Apps = null);
+    string? Mode = null, string[]? Apps = null, bool? Children = null);
 public sealed record ControlResponse(long? Id, bool Ok, string? Error = null, ControlSnapshot? Snapshot = null, string? Audit = null, string? SelfCheck = null, string? Diagnostics = null, string? LeakCheck = null);
 public sealed record SnapshotEvent(string Event, ControlSnapshot Snapshot);
 public sealed record ControlSnapshot(ConnectionState State, string Status, string Message, bool ProtectionActive)
@@ -31,16 +31,19 @@ public sealed record ControlSnapshot(ConnectionState State, string Status, strin
         // JSON 的空数组还原为共享空值，保持既有无程序名单快照的 record 相等语义。
         init => routingApps = value.Length == 0 ? [] : value;
     }
+    public bool RoutingChildren { get; init; } = true;
+    private readonly string[] routingLearned = [];
+    public string[] RoutingLearned { get => routingLearned; init => routingLearned = value.Length == 0 ? [] : value; }
     public string ServiceVersion { get; init; } = CurrentVersion;
     public UpdateStatus Update { get; init; } = new();
     public static implicit operator ControlSnapshot(ClientSnapshot value) => new(value.State, value.Status, value.Message, value.ProtectionActive)
     { Mode = value.Mode, ExitStatus = value.ExitStatus, ExitIp = value.ExitIp, GuardStatus = value.GuardStatus,
         EnvironmentEnabled = value.EnvironmentEnabled, EnvironmentStatus = value.EnvironmentStatus, SelfCheckStatus = value.SelfCheckStatus,
-        RoutingMode = value.RoutingMode, RoutingApps = value.RoutingApps };
+        RoutingMode = value.RoutingMode, RoutingApps = value.RoutingApps, RoutingChildren = value.RoutingChildren, RoutingLearned = value.RoutingLearned };
     public static implicit operator ClientSnapshot(ControlSnapshot value) => new(value.State, value.Status, value.Message, value.ProtectionActive)
     { Mode = value.Mode, ExitStatus = value.ExitStatus, ExitIp = value.ExitIp, GuardStatus = value.GuardStatus,
         EnvironmentEnabled = value.EnvironmentEnabled, EnvironmentStatus = value.EnvironmentStatus, SelfCheckStatus = value.SelfCheckStatus,
-        RoutingMode = value.RoutingMode, RoutingApps = value.RoutingApps };
+        RoutingMode = value.RoutingMode, RoutingApps = value.RoutingApps, RoutingChildren = value.RoutingChildren, RoutingLearned = value.RoutingLearned };
 }
 
 public static class ControlProtocol
