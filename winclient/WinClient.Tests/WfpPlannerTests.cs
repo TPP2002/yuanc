@@ -118,7 +118,8 @@ public sealed class WfpPlannerTests
     {
         var paths = new[] { ProgramPath, Path.GetFullPath("browser.exe") };
         var plan = WfpPlanner.PlanApps(paths);
-        var exits = plan.Where(f => f.Name.Contains("TunExit-")).ToArray();
+        var exits = plan.Where(f => f.Name.StartsWith("YuanC-WFP-App", StringComparison.Ordinal)
+            && f.Name.Contains("TunExit-")).ToArray();
         Assert.Equal(4, exits.Length);
         for (var i = 0; i < 2; i++)
         {
@@ -159,11 +160,43 @@ public sealed class WfpPlannerTests
     }
 
     [Fact]
-    public void AppsPlanHasNoDnsBlock()
+    public void AppsPlanBlocksDnsPortForWholePc()
     {
         var plan = WfpPlanner.PlanApps([ProgramPath, Path.GetFullPath("browser.exe")]);
-        Assert.DoesNotContain(plan, f => f.Name.Contains("Dns53"));
-        Assert.All(plan, f => Assert.Contains(f.Weight, new byte[] { 0, 10, 13 }));
+        var dns = plan.Skip(plan.Count - 8).ToArray();
+        Assert.Equal(new[]
+        {
+            "YuanC-WFP-Dns-Loopback-ConnectV4", "YuanC-WFP-Dns-Loopback-ConnectV6",
+            "YuanC-WFP-Dns-Tun-ConnectV4", "YuanC-WFP-Dns-Tun-ConnectV6",
+            "YuanC-WFP-Dns-TunExit-ConnectV4", "YuanC-WFP-Dns-TunExit-ConnectV6",
+            "YuanC-WFP-Dns53-ConnectV4", "YuanC-WFP-Dns53-ConnectV6"
+        }, dns.Select(f => f.Name));
+        // 八条都不限定程序,只限定远端 53 端口。
+        Assert.All(dns, f => Assert.Null(f.AppPath));
+        Assert.All(dns, f => Assert.Equal(53, f.RemotePort));
+        Assert.All(dns, f => Assert.Null(f.Protocol));
+        Assert.All(dns, f => Assert.Null(f.RemoteAddresses));
+        Assert.All(dns, f => Assert.Null(f.LocalPort));
+        var loop = dns.Take(2).ToArray();
+        Assert.All(loop, f => Assert.Equal(WfpAction.Permit, f.Action));
+        Assert.All(loop, f => Assert.Equal(12, f.Weight));
+        Assert.All(loop, f => Assert.True(f.Loopback));
+        var tun = dns.Skip(2).Take(2).ToArray();
+        Assert.All(tun, f => Assert.Equal(WfpAction.Permit, f.Action));
+        Assert.All(tun, f => Assert.Equal(12, f.Weight));
+        Assert.Equal(new[] { "172.19.0.1", "fdfe:dcba:9876::1" }, tun.Select(f => f.LocalAddress));
+        var exits = dns.Skip(4).Take(2).ToArray();
+        Assert.All(exits, f => Assert.Equal(WfpAction.Block, f.Action));
+        Assert.All(exits, f => Assert.Equal(13, f.Weight));
+        Assert.Equal(new[] { "172.19.0.1", "fdfe:dcba:9876::1" }, exits.Select(f => f.LocalAddress));
+        foreach (var rule in exits) Assert.Equal(WfpPlanner.TunExitInterfaceTypes, rule.NextHopInterfaceTypes);
+        Assert.Equal(new WfpFilterSpec("YuanC-WFP-Dns53-ConnectV4", WfpLayer.ConnectV4, WfpAction.Block, 11,
+            RemotePort: 53), dns[6]);
+        Assert.Equal(new WfpFilterSpec("YuanC-WFP-Dns53-ConnectV6", WfpLayer.ConnectV6, WfpAction.Block, 11,
+            RemotePort: 53), dns[7]);
+        // 不分程序的过滤器只允许是 53 端口这一档;权重只出现 0、10、11、12、13。
+        Assert.All(plan, f => Assert.False(f.AppPath is null && f.RemotePort != 53));
+        Assert.All(plan, f => Assert.Contains(f.Weight, new byte[] { 0, 10, 11, 12, 13 }));
     }
 
     [Fact]
@@ -183,7 +216,7 @@ public sealed class WfpPlannerTests
     {
         var paths = new[] { ProgramPath, Path.GetFullPath("browser.exe") };
         var plan = WfpPlanner.PlanApps(paths);
-        Assert.Equal(16, plan.Count);
+        Assert.Equal(24, plan.Count);
         for (var i = 0; i < 2; i++)
         {
             var rules = plan.Skip(i * 8).Take(8).ToArray();
@@ -201,8 +234,8 @@ public sealed class WfpPlannerTests
     public void AppsAcceptsLargeFilterProgramList()
     {
         var programs = Enumerable.Range(1, 100).Select(i => Path.GetFullPath($"app{i}.exe")).ToArray();
-        Assert.Equal(800, WfpPlanner.PlanApps(programs).Count);
-        Assert.Equal(2080 * 8, WfpPlanner.PlanApps(Enumerable.Repeat(ProgramPath, 2080).ToArray()).Count);
+        Assert.Equal(808, WfpPlanner.PlanApps(programs).Count);
+        Assert.Equal(2080 * 8 + 8, WfpPlanner.PlanApps(Enumerable.Repeat(ProgramPath, 2080).ToArray()).Count);
         var empty = Assert.Throws<ArgumentException>(() => WfpPlanner.PlanApps([]));
         Assert.Equal("仅指定程序模式必须提供 1 到 2080 个程序的绝对路径。", empty.Message);
         Assert.Throws<ArgumentException>(() => WfpPlanner.PlanApps(Enumerable.Repeat(ProgramPath, 2081).ToArray()));

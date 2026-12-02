@@ -183,7 +183,7 @@ public sealed class ControlServer(IClientFacade facade, DesiredStateStore desire
                 case "restore_environment": await facade.RestoreEnvironmentAsync().ConfigureAwait(false); break;
                 case "set_routing":
                     if (request.Mode is null) return new(request.Id, false, "指令缺少 mode");
-                    await facade.SetRoutingAsync(request.Mode, request.Apps ?? []).ConfigureAwait(false);
+                    await facade.SetRoutingAsync(request.Mode, request.Apps ?? [], request.Children).ConfigureAwait(false);
                     break;
                 case "read_audit":
                     var response = new ControlResponse(request.Id, true, Audit: facade.ReadAudit());

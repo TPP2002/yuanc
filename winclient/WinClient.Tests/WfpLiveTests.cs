@@ -110,6 +110,27 @@ public sealed class WfpLiveTests
     });
 
     [WfpLiveFact]
+    public Task DnsPermitsBeatDnsBlockOnlyOnPort53() => WithCleanEngine(async engine =>
+    {
+        InstallGuarded(engine,
+        [
+            new WfpFilterSpec(Prefix + "Exact", WfpLayer.ConnectV4, WfpAction.Permit, WfpPlanner.ExactPermitWeight,
+                RemoteAddresses: ["192.0.2.1/32"], RemotePort: 53),
+            new WfpFilterSpec(Prefix + "Dns53", WfpLayer.ConnectV4, WfpAction.Block, WfpPlanner.DnsBlockWeight,
+                RemoteAddresses: ["192.0.2.0/24"], RemotePort: 53),
+            new WfpFilterSpec(Prefix + "Rest", WfpLayer.ConnectV4, WfpAction.Block, WfpPlanner.BlockWeight,
+                RemoteAddresses: ["192.0.2.0/24"], RemotePort: 9)
+        ]);
+        // 53 端口:精确放行胜过整段阻断。
+        var blocked = await Connect("192.0.2.2", 53);
+        Assert.Equal(SocketError.AccessDenied, blocked.Error);
+        Assert.True(blocked.Elapsed < TimeSpan.FromSeconds(3), "阻断必须在三秒内返回 AccessDenied。");
+        Assert.NotEqual(SocketError.AccessDenied, (await Connect("192.0.2.1", 53)).Error);
+        // 非 53 端口:两条阻断都只限定端口,不拦 80。
+        Assert.NotEqual(SocketError.AccessDenied, (await Connect("192.0.2.2", 80)).Error);
+    });
+
+    [WfpLiveFact]
     public Task NextHopInterfaceTypeNarrowsBlock() => WithCleanEngine(async engine =>
     {
         // 本机在用的网卡类型（含以太网 6 等）；回环与已拔出的不看。

@@ -231,6 +231,19 @@ public sealed class ControllerTests
         public RoutingPolicy Read() => Policy;
         public void Write(RoutingPolicy policy) { Writes++; Policy = policy; }
     }
+    [Fact]
+    public async Task RoutingChildrenSettingIsPreservedUnlessExplicitlyChanged()
+    {
+        var order = new List<string>();
+        var store = new MemoryRouting { Policy = RoutingPolicy.Create("apps", [RoutingTests.Chrome], false) };
+        using var controller = new ClientController(new PairingSessionSource(PairingTests.ValidPairing()), new Firewall(order),
+            new Tunnel(order), Path.GetFullPath("fake.exe"), TestData.Device, routingSettings: store);
+        await controller.SetRoutingAsync("apps", [RoutingTests.Chrome]);
+        Assert.False(store.Policy.IncludeChildren);
+        await controller.SetRoutingAsync("apps", [RoutingTests.Chrome], true);
+        Assert.True(store.Policy.IncludeChildren);
+        Assert.True(controller.Snapshot.RoutingChildren);
+    }
     private static SessionResponse AppsSession(string host = "192.0.2.5") => TestData.SessionExpiringIn(
         TimeSpan.FromHours(6), node: TestData.Node(host: host));
 
@@ -364,6 +377,53 @@ public sealed class ControllerTests
             scopeResolver: ScopeOf(files)) { DelayWithPurposeAsync = timers.Delay };
         controller.Changed += _ => Interlocked.Increment(ref timers.Published);
         return controller;
+    }
+
+    private sealed class ChildSnapshot : WinClient.Core.Process.IProcessSnapshot
+    {
+        public int Calls;
+        public IReadOnlyList<WinClient.Core.Process.ProcessEntry> Snapshot()
+        {
+            Interlocked.Increment(ref Calls);
+            return [new(1, 0, 1, ScopeSelected), new(2, 1, 2, @"C:\Other\curl.exe")];
+        }
+    }
+
+    [Theory]
+    [InlineData("apps", true)]
+    [InlineData("apps", false)]
+    [InlineData("global", true)]
+    public async Task ChildGuardFollowsRoutingAndProtection(string mode, bool enabled)
+    {
+        using var temp = new TempDirectory();
+        var order = new List<string>(); var timers = new Timers(); var firewall = new Firewall(order);
+        var reaper = new FakeReaper(order); var tunnel = new Tunnel(order); var snapshot = new ChildSnapshot();
+        var learnedStore = new LearnedProgramStore(temp.Path);
+        using var guard = new ChildProgramGuard(snapshot, learnedStore, @"C:\Windows", [], fileExists: _ => true);
+        var extended = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        firewall.OnExtend = paths => extended.TrySetResult(paths);
+        if (mode == "apps" && enabled) firewall.OnApplyApps = () => Assert.True(File.Exists(learnedStore.RuleSetPath));
+        var source = new ScriptedSource(); source.Enqueue(Ok(AppsSession()));
+        using var controller = new ClientController(source, firewall, tunnel, Path.GetFullPath("fake.exe"), TestData.Device,
+            timers.Delay, routingSettings: new MemoryRouting { Policy = RoutingPolicy.Create(mode, [ScopeSelected], enabled) },
+            serviceProcessPath: RoutingTests.Service, reaper: reaper, scopeResolver: ScopeOf([]), children: guard)
+            { DelayWithPurposeAsync = timers.Delay };
+        await controller.ConnectAsync();
+        var route = tunnel.Config.GetProperty("route");
+        Assert.Equal(mode == "apps" && enabled, route.TryGetProperty("rule_set", out _));
+        if (mode == "apps" && enabled)
+        {
+            Assert.Equal(@"C:\Other\curl.exe", Assert.Single(await extended.Task.WaitAsync(TimeSpan.FromSeconds(5))));
+            var reset = await reaper.ChildReset.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(reset.IncludeTunnel);
+            Assert.Equal(@"C:\Other\curl.exe", Assert.Single(reset.Apps));
+            Assert.Contains(@"C:\Other\curl.exe", controller.Snapshot.RoutingLearned);
+        }
+        else Assert.Equal(0, snapshot.Calls);
+        await controller.DisconnectAsync();
+        var calls = snapshot.Calls;
+        await Task.Delay(250);
+        Assert.Equal(calls, snapshot.Calls);
     }
 
     [Fact]
@@ -2304,11 +2364,12 @@ public sealed class ControllerTests
 
     private sealed class FakeReaper(List<string> order) : IConnectionReaper
     {
+        public TaskCompletionSource<ReapPolicy> ChildReset { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public List<ReapPolicy> Policies { get; } = [];
         public ReapReport Result { get; set; } = new(0, 0, 0);
         public Exception? Error { get; set; }
         public ReapReport Reap(ReapPolicy policy)
-        { order.Add("reap"); Policies.Add(policy); if (Error is not null) throw Error; return Result; }
+        { order.Add("reap"); Policies.Add(policy); if (policy.IncludeTunnel) ChildReset.TrySetResult(policy); if (Error is not null) throw Error; return Result; }
     }
 
     private static ClientController NicController(List<string> order, FakeNic? nic, FakeReaper? reaper, Timers? timers = null,
@@ -2871,6 +2932,9 @@ public sealed class ControllerTests
 
     private sealed class Firewall(List<string> order) : IKillSwitch
     {
+        public Action? OnApplyApps { get; set; }
+        public Action<IReadOnlyList<string>>? OnExtend { get; set; }
+        public void ExtendApps(IReadOnlyList<string> programs) => OnExtend?.Invoke(programs);
         public bool BlockPatrol { get; set; }
         public TaskCompletionSource PatrolStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public CancellationToken PatrolToken { get; private set; }
@@ -2890,7 +2954,7 @@ public sealed class ControllerTests
         public Task ApplyAppsAsync(IReadOnlyList<string> programs, IReadOnlyList<string> filterPrograms)
         { AppliedFilters.Add(filterPrograms.ToArray()); return ApplyAppsAsync(programs); }
         public Task ApplyAppsAsync(IReadOnlyList<string> programs)
-        { AppliedApps = programs.ToArray(); order.Add("apply-apps"); if (ApplyAppsError is not null) throw ApplyAppsError; return Task.CompletedTask; }
+        { OnApplyApps?.Invoke(); AppliedApps = programs.ToArray(); order.Add("apply-apps"); if (ApplyAppsError is not null) throw ApplyAppsError; return Task.CompletedTask; }
         public Task<PatrolReport> PatrolAsync(IReadOnlyList<string> rules, bool enforceDefaultBlock)
         { EnforceDefaultCalls.Add(enforceDefaultBlock); return PatrolAsync(rules); }
         public List<string[]> PatrolCalls { get; } = [];
