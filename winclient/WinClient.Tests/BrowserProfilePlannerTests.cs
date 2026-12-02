@@ -18,7 +18,7 @@ public class BrowserProfilePlannerTests
     public void 查找浏览器并创建独立快捷方式()
     {
         var script = BrowserProfilePlanner.Script();
-        foreach (var value in new[] { "--user-data-dir=", "--disable-quic", "--no-first-run", "--no-default-browser-check", "WScript.Shell", "CreateShortcut", "澳洲专用 ", ".lnk", "chrome.exe", "msedge.exe", "App Paths", "HKLM:", "HKCU:" })
+        foreach (var value in new[] { "--user-data-dir=", "--disable-quic", "--no-first-run", "--no-default-browser-check", "--lang=en-AU", "WScript.Shell", "CreateShortcut", "澳洲专用 ", ".lnk", "chrome.exe", "msedge.exe", "App Paths", "HKLM:", "HKCU:" })
             Assert.Contains(value, script);
     }
 

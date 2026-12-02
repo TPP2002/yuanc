@@ -6,6 +6,8 @@ namespace WinClient.Core.EnvironmentSupport;
 public static class BrowserProfilePlanner
 {
     public const string AcceptLanguages = "en-AU,en";
+    // Edge 每个新标签页首次加载时网页脚本读到的是界面语言,不是首选语言;没有 en-AU 界面包时浏览器自己退到 en-GB。
+    public const string UiLanguage = "en-AU";
     public const string WebRtcPolicy = "default_public_interface_only";
     public const string ProfileRoot = @"YuanC\Browser";
     public const string ShortcutPrefix = "澳洲专用 ";
@@ -53,7 +55,7 @@ public static class BrowserProfilePlanner
           $shell = New-Object -ComObject WScript.Shell
           $shortcut = $shell.CreateShortcut((Join-Path $desktop ('{{{ShortcutPrefix}}}' + $browser.name + '.lnk')))
           $shortcut.TargetPath = $exe
-          $shortcut.Arguments = '--user-data-dir="' + $profile + '" --disable-quic --no-first-run --no-default-browser-check'
+          $shortcut.Arguments = '--user-data-dir="' + $profile + '" --disable-quic --no-first-run --no-default-browser-check --lang={{{UiLanguage}}}'
           $shortcut.WorkingDirectory = [IO.Path]::GetDirectoryName($exe)
           $shortcut.IconLocation = $exe + ',0'
           $shortcut.Description = '澳洲专用浏览器:只登录目标平台账号'
