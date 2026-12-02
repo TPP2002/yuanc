@@ -2,6 +2,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using WinClient.Core.Hosting;
 using WinClient.Core.Ipc;
 
 namespace WinClient.App.Hosting;
@@ -41,22 +42,15 @@ public static class PipePeer
     }
 
     /// <summary>
-    /// 核验已连上的管道服务端：进程在会话 0（系统服务）且程序位于安装目录之下。任一步失败都按不可信处理。
+    /// 核验已连上的管道服务端就是本产品的后台服务。只问服务管理器和服务登记,不打开服务进程:
+    /// UAC 开着时界面是普通权限,打开系统服务进程会被拒绝访问。任一步失败都按不可信处理。
     /// </summary>
-    public static bool VerifyServer(NamedPipeClientStream pipe, string appRoot)
-    {
-        if (ServerProcessId(pipe) is not { } processId) return false;
-        var image = ProcessImage(processId);
-        if (image is null) return false;
-        if (!NativeMethods.ProcessIdToSessionId(processId, out var sessionId)) return false;
-        return IsTrustedServer(sessionId, image, appRoot);
-    }
+    public static bool VerifyServer(NamedPipeClientStream pipe, string appRoot) =>
+        VerifyServer(pipe, ServiceInstaller.ServiceName, InstallerRunner.RegisteredServiceExecutable(), appRoot);
 
-    /// <summary>会话 0（系统服务）且程序完整路径严格位于 appRoot 之下；纯判定在 Core 的 ServerIdentity 中实现与单测。</summary>
-    public static bool IsTrustedServer(uint sessionId, string? imagePath, string appRoot) =>
-        ServerIdentity.IsTrusted(sessionId, ServiceSessionId, imagePath, appRoot);
-
-    private const uint ServiceSessionId = 0;
+    internal static bool VerifyServer(NamedPipeClientStream pipe, string serviceName, string? serviceExecutable, string appRoot) =>
+        ServerProcessId(pipe) is { } server && ServiceProcess.RunningId(serviceName) is { } service &&
+        ServerIdentity.IsTrusted(server, service, serviceExecutable, appRoot);
 
     private static class NativeMethods
     {
@@ -74,9 +68,5 @@ public static class PipePeer
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, [Out] char[] exeName, ref uint size);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool ProcessIdToSessionId(uint processId, out uint sessionId);
     }
 }
