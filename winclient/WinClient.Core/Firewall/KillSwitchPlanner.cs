@@ -68,7 +68,7 @@ public static class KillSwitchPlanner
         actions.AddRange(NodeRules(nodeIps, programPath, hy2Port, realityPort));
         if (auth is not null) actions.Add(AuthRule(auth));
         actions.Add(new AddRule(Prefix + "Tun", "Outbound", "Allow", LocalAddress: [TunAddress]));
-        actions.Add(new AddRule(Prefix + "Loopback", "Outbound", "Allow", RemoteAddress: ["127.0.0.0/8", "::1"]));
+        actions.Add(new AddRule(Prefix + "Loopback", "Outbound", "Allow", RemoteAddress: ["127.0.0.0/8"]));
         actions.Add(new AddRule(Prefix + "Dhcp", "Outbound", "Allow", Program: DhcpProgram, Service: "Dhcp", RemoteAddress: ["255.255.255.255", "LocalSubnet"], Protocol: "UDP", LocalPort: "68", RemotePort: "67"));
         actions.Add(new AddRule(Prefix + "Lan", "Outbound", "Allow", RemoteAddress: ["LocalSubnet"]));
         actions.Add(new VerifyProfiles());

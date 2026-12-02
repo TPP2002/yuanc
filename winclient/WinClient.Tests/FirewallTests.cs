@@ -24,7 +24,10 @@ public sealed class FirewallTests
         Assert.Equal("8443", rules.Single(r => r.Name.EndsWith("Node-Udp")).RemotePort);
         var tun = rules.Single(r => r.Name.EndsWith("Tun"));
         Assert.Equal(new[] { "172.19.0.1" }, tun.LocalAddress); Assert.Null(tun.InterfaceAlias);
-        Assert.Equal(new[] { "127.0.0.0/8", "::1" }, rules.Single(r => r.Name.EndsWith("Loopback")).RemoteAddress);
+        Assert.Equal(new[] { "127.0.0.0/8" }, rules.Single(r => r.Name.EndsWith("Loopback")).RemoteAddress);
+        // Windows 防火墙拒收 IPv6 回环、组播、未指定地址(2026-12-02 实测 Win11 26200 与 Win10 19045),一条写错整套套用失败。
+        Assert.All(rules.SelectMany(r => (r.RemoteAddress ?? []).Concat(r.LocalAddress ?? [])).Select(a => a.Split('/')[0]),
+            a => Assert.False(IPAddress.TryParse(a, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && (IPAddress.IsLoopback(ip) || ip.IsIPv6Multicast || ip.Equals(IPAddress.IPv6Any)), a));
         var dhcp = rules.Single(r => r.Name.EndsWith("Dhcp"));
         Assert.Equal(KillSwitchPlanner.DhcpProgram, dhcp.Program); Assert.Equal("Dhcp", dhcp.Service);
         Assert.Equal(new[] { "255.255.255.255", "LocalSubnet" }, dhcp.RemoteAddress);
