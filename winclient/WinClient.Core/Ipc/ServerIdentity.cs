@@ -2,17 +2,17 @@ namespace WinClient.Core.Ipc;
 
 /// <summary>
 /// 管道服务端身份的纯判定（不含系统调用，便于单测）：
-/// 服务端会话号等于期望会话号，且程序完整路径规范化后严格位于 appRoot 之下。
+/// 管道服务端进程号等于服务管理器报告的本产品服务进程号（0 不算），且服务登记的程序完整路径规范化后严格位于 appRoot 之下。
 /// 原始路径或规范化路径含 ".." 段、路径为空或不是完整路径、等于 appRoot 本身，一律判不可信。
 /// </summary>
 public static class ServerIdentity
 {
-    /// <param name="serverSessionId">管道服务端进程所在会话号。</param>
-    /// <param name="clientSessionId">期望的会话号；本产品后台是系统服务，调用方传 0。</param>
-    public static bool IsTrusted(uint serverSessionId, uint clientSessionId, string? imagePath, string appRoot)
+    /// <param name="serverProcessId">管道服务端的进程号。</param>
+    /// <param name="serviceProcessId">服务管理器报告的本产品服务的运行进程号。</param>
+    public static bool IsTrusted(uint serverProcessId, uint serviceProcessId, string? serviceExecutable, string appRoot)
     {
-        if (serverSessionId != clientSessionId) return false;
-        return IsImageUnderRoot(imagePath, appRoot);
+        if (serverProcessId == 0 || serverProcessId != serviceProcessId) return false;
+        return IsImageUnderRoot(serviceExecutable, appRoot);
     }
 
     /// <summary>

@@ -368,25 +368,28 @@ public sealed class IpcTests
     }
 
     [Fact]
-    public void TrustedServerRequiresServiceSessionAndImageUnderAppRoot()
+    public void TrustedServerRequiresServiceProcessAndImageUnderAppRoot()
     {
         var root = Path.GetFullPath("Program Files/YuanC/app");
         var exe = Path.Combine(root, "1.0.0", "YuanC-Client.exe");
-        Assert.True(ServerIdentity.IsTrusted(0, 0, exe, root));
+        Assert.True(ServerIdentity.IsTrusted(4321, 4321, exe, root));
         // 大小写与 appRoot 尾部斜杠差异不影响判定。
-        Assert.True(ServerIdentity.IsTrusted(0, 0, exe.ToUpperInvariant(), root.ToLowerInvariant()));
-        Assert.True(ServerIdentity.IsTrusted(0, 0, exe, root + Path.DirectorySeparatorChar));
-        Assert.False(ServerIdentity.IsTrusted(1, 0, exe, root));
-        Assert.False(ServerIdentity.IsTrusted(0, 1, exe, root));
-        Assert.False(ServerIdentity.IsTrusted(0, 0, Path.GetFullPath("Program Files/Evil/YuanC-Client.exe"), root));
-        Assert.False(ServerIdentity.IsTrusted(0, 0, Path.GetFullPath("Program Files/YuanC/app-evil/YuanC-Client.exe"), root));
-        Assert.False(ServerIdentity.IsTrusted(0, 0, root, root));
-        Assert.False(ServerIdentity.IsTrusted(0, 0, root + Path.DirectorySeparatorChar, root));
-        Assert.False(ServerIdentity.IsTrusted(0, 0, root + @"\1.0.0\..\..\Evil\YuanC-Client.exe", root));
-        Assert.False(ServerIdentity.IsTrusted(0, 0, root + @"\1.0.0\..\2.0.0\YuanC-Client.exe", root));
-        Assert.False(ServerIdentity.IsTrusted(0, 0, @"YuanC\app\1.0.0\YuanC-Client.exe", root));
-        Assert.False(ServerIdentity.IsTrusted(0, 0, null, root));
-        Assert.False(ServerIdentity.IsTrusted(0, 0, "", root));
+        Assert.True(ServerIdentity.IsTrusted(4321, 4321, exe.ToUpperInvariant(), root.ToLowerInvariant()));
+        Assert.True(ServerIdentity.IsTrusted(4321, 4321, exe, root + Path.DirectorySeparatorChar));
+        Assert.False(ServerIdentity.IsTrusted(4321, 4322, exe, root));
+        Assert.False(ServerIdentity.IsTrusted(4321, 0, exe, root));
+        Assert.False(ServerIdentity.IsTrusted(0, 4321, exe, root));
+        // 两边都没有进程号不算相等。
+        Assert.False(ServerIdentity.IsTrusted(0, 0, exe, root));
+        Assert.False(ServerIdentity.IsTrusted(4321, 4321, Path.GetFullPath("Program Files/Evil/YuanC-Client.exe"), root));
+        Assert.False(ServerIdentity.IsTrusted(4321, 4321, Path.GetFullPath("Program Files/YuanC/app-evil/YuanC-Client.exe"), root));
+        Assert.False(ServerIdentity.IsTrusted(4321, 4321, root, root));
+        Assert.False(ServerIdentity.IsTrusted(4321, 4321, root + Path.DirectorySeparatorChar, root));
+        Assert.False(ServerIdentity.IsTrusted(4321, 4321, root + @"\1.0.0\..\..\Evil\YuanC-Client.exe", root));
+        Assert.False(ServerIdentity.IsTrusted(4321, 4321, root + @"\1.0.0\..\2.0.0\YuanC-Client.exe", root));
+        Assert.False(ServerIdentity.IsTrusted(4321, 4321, @"YuanC\app\1.0.0\YuanC-Client.exe", root));
+        Assert.False(ServerIdentity.IsTrusted(4321, 4321, null, root));
+        Assert.False(ServerIdentity.IsTrusted(4321, 4321, "", root));
     }
 
     [Fact]
