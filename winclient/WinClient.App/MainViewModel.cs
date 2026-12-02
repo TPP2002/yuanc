@@ -29,6 +29,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     internal static readonly TimeSpan UpdateIndicatorDelay = TimeSpan.FromSeconds(1);
     internal Func<DateTimeOffset> NowProvider { get; set; } = () => DateTimeOffset.UtcNow;
     internal Func<ServiceControllerStatus?> ServiceStatusProvider { get; set; } = InstallerRunner.ServiceStatus;
+    internal Func<Task> AttachProvider { get; set; }
+    internal TimeSpan ReattachInterval { get; set; } = TimeSpan.FromSeconds(2);
     // 算哈希不占界面线程。
     internal Func<CancellationToken, Task<UiHandoverDecision>> DecideHandoverAsync { get; set; } =
         token => Task.Run(InstallerRunner.HandoverDecision, token);
@@ -164,6 +166,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         Func<string, CancellationToken, Task<string?>>? runScript = null,
         Func<string, string?>? publishVerifyPage = null)
     {
+        AttachProvider = AttachAsync;
         this.runScript = runScript ?? RunBrowserScriptAsync;
         this.publishVerifyPage = publishVerifyPage ?? VerifyPagePublisher.WriteAndOpen;
         OpenVerifyPageCommand = new AsyncCommand(OpenVerifyPageAsync, () => !IsBusy);
@@ -266,6 +269,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             Update(snapshot with { Status = "后台服务未运行", Message = "请点击修复以启动后台服务。" });
             return;
         }
+        await AttachProvider();
+    }
+    private async Task AttachAsync()
+    {
         // First attempt plus five retries, each with the specified three-second pipe timeout.
         for (var attempt = 0; attempt <= 5; attempt++)
         {
@@ -356,7 +363,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         { Update(snapshot with { Message = "操作未完成，请检查后台服务或联系管理员。" }); }
         finally { IsBusy = false; Refresh(); }
     }
-    private void OnConnectionClosed()
+    internal void OnConnectionClosed()
     {
         var dispatcher = Application.Current?.Dispatcher;
         if (disposed || dispatcher?.HasShutdownStarted == true) return;
@@ -365,8 +372,26 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             if (disposed) return;
             availability = ServiceAvailability.Unavailable;
             Update(snapshot with { Status = "后台服务连接已中断", Message = "请点击重试；连接与断网保护由后台服务管理。" });
+            _ = ReattachAsync();
         }
         if (dispatcher is null) Closed(); else dispatcher.InvokeAsync(Closed);
+    }
+    // 后台服务被结束或更新后系统会把它拉起来:等它在运行再连,最多等 60 秒;只连管道,不做换新版判断。
+    private async Task ReattachAsync()
+    {
+        try
+        {
+            for (var i = 0; i < 30; i++)
+            {
+                await Task.Delay(ReattachInterval, lifetime.Token);
+                if (availability != ServiceAvailability.Unavailable) return; // 用户已手动连回,或进了别的状态。
+                if (IsBusy || ServiceStatusProvider() != ServiceControllerStatus.Running) continue;
+                DropClient();
+                await RunAsync(AttachProvider);
+                return;
+            }
+        }
+        catch (OperationCanceledException) { }
     }
     private void Update(ClientSnapshot value)
     {
