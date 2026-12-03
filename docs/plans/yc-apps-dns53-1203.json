@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-APPS-DNS53-1203",
+  "slug": "yc-apps-dns53-1203",
+  "title": "仅指定程序模式的过滤层加整机 53 端口阻断",
+  "goal": "一、要解决什么\n\n看板 WINCLIENT-APPS-DNS53-1203。仅指定程序模式的过滤层只按名单程序拦,不拦系统域名服务。域名查询由系统的 svchost(Dnscache)代发,不是名单程序自己发;内核在跑时靠内核自己的严格路由拦住 53 端口,内核一停那道拦截就没了,名单程序要解析的域名就从物理网卡发给路由器。2026-12-03 国内电脑抓包:结束内核漏 9 个查询、结束后台服务漏 109 个、停服务 30 秒漏 107 个、停用隧道网卡 4 个、删隧道路由 5 个。\n\n照全部流量模式的做法,在仅指定程序模式的过滤层加整机的远端 53 端口阻断;隧道网卡地址与本机回环照放。代价写清楚:内核没在跑而保护还在的时候,名单外程序也解析不了域名,断开就恢复。\n\n二、代码:只改 winclient/WinClient.Core/Firewall/WfpPlanner.cs 的 PlanApps\n\n在现有逐程序八条全部加完之后,按下面次序追加八条(都不带程序路径,都写 RemotePort: DnsPort):\n1. foreach layer in ConnectV4, ConnectV6:new(Prefix + \"Dns-Loopback-\" + layer, layer, WfpAction.Permit, ExactPermitWeight, RemotePort: DnsPort, Loopback: true)\n2. foreach layer in ConnectV4, ConnectV6:new(Prefix + \"Dns-Tun-\" + layer, layer, WfpAction.Permit, ExactPermitWeight, LocalAddress: IsV4(layer) ? KillSwitchPlanner.TunAddress : TunAddressV6, RemotePort: DnsPort)\n3. foreach layer in ConnectV4, ConnectV6:new(Prefix + \"Dns-TunExit-\" + layer, layer, WfpAction.Block, TunExitBlockWeight, LocalAddress: 同上, RemotePort: DnsPort, NextHopInterfaceTypes: TunExitInterfaceTypes.ToArray())\n4. foreach layer in ConnectV4, ConnectV6:new(Prefix + \"Dns53-\" + layer, layer, WfpAction.Block, DnsBlockWeight, RemotePort: DnsPort)\n第 1 条上面一行中文注释:域名查询由系统服务代发,按程序拦不到;内核不在时整机的 53 端口都不许从物理网卡出去。\n逐程序八条的名字、次序、权重、条件一个字不动。参数校验与报错文字不动。PlanGlobal、常量、KillSwitchApplier、KillSwitchPlanner 不动(KillSwitchApplier 按名字集合巡检,缺了自动整套重装)。\n\n三、测试\n\n(1) winclient/WinClient.Tests/WfpPlannerTests.cs,下面四处按新口径改,别的既有测试一条不改:\n - AppsPlanHasNoDnsBlock 改名为 AppsPlanBlocksDnsPortForWholePc,改成断言:PlanApps([ProgramPath, browser]) 末尾八条的 Name 依次为 YuanC-WFP-Dns-Loopback-ConnectV4、…-ConnectV6、YuanC-WFP-Dns-Tun-ConnectV4、…V6、YuanC-WFP-Dns-TunExit-ConnectV4、…V6、YuanC-WFP-Dns53-ConnectV4、…V6;八条 AppPath 全为 null、RemotePort 全为 53、Protocol 与 RemoteAddresses 与 LocalPort 全为 null;Loopback 两条 Permit 权重 12 且 Loopback 为 true;Tun 两条 Permit 权重 12、LocalAddress 依次 172.19.0.1 与 fdfe:dcba:9876::1;TunExit 两条 Block 权重 13、LocalAddress 同上、NextHopInterfaceTypes 等于 WfpPlanner.TunExitInterfaceTypes;Dns53 两条恰等于 new WfpFilterSpec(\"YuanC-WFP-Dns53-ConnectV4\", WfpLayer.ConnectV4, WfpAction.Block, 11, RemotePort: 53) 与 V6 那条;整个计划里没有 AppPath 为 null 且 RemotePort 不是 53 的过滤器;权重只出现 0、10、11、12、13。\n - AppsHaveEightRulesEachAndNoGlobalBlock:总数 16 改 24,「每程序八条」的断言只取前 16 条,其余断言不变。\n - AppsTunExitIsScopedToEachProgram:exits 改为只取 Name 以 \"YuanC-WFP-App\" 开头且含 \"TunExit-\" 的,其余不变。\n - AppsAcceptsLargeFilterProgramList:800 改 808,2080 * 8 改 2080 * 8 + 8。\n(2) winclient/WinClient.Tests/WfpApplierTests.cs:GlobalPolicyKeepsDnsBlockAcrossNodeUpdateAndAppsDropIt 改名 GlobalAndAppsPoliciesBothKeepDnsBlock,最后一行改成 Assert.Equal(2, f.Engine.Policy.Count(p => p.Name.Contains(\"Dns53\")))。\n(3) winclient/WinClient.Tests/WfpLiveTests.cs 新增 [WfpLiveFact] DnsPermitsBeatDnsBlockOnlyOnPort53,写法照同文件 DnsPortBlockBeatsLanPermitButNotExactPermit:测试地址段 192.0.2.0/24 内装三条——Exact(Permit、权重 ExactPermitWeight、RemoteAddresses 192.0.2.1/32、RemotePort 53)、Dns53(Block、DnsBlockWeight、192.0.2.0/24、RemotePort 53)、Rest(Block、BlockWeight、192.0.2.0/24、RemotePort 9);断言 192.0.2.2:53 被拒(AccessDenied)、192.0.2.1:53 不是 AccessDenied、192.0.2.2:80 不是 AccessDenied。Guard 现有检查要求每条都带测试段地址,照它写;它若拦下带 RemotePort 的写法,停下交 blocked。这条平时跳过(没设 YUANC_WFP_LIVE),不要求跑。\n还有别的既有测试变红就停下交 blocked 写 forks,不许改断言。\n\n四、文档(照原文标点写)\n\n1. docs/winclient/断网保护加固说明.md:\n a. 「没有一起改的地方」列表里「- 仅指定程序模式不加。名单外程序按定义直连,它们需要使用系统域名解析;这个模式的结果与以前完全一样。」整条换成:「- 2026-12-03 起仅指定程序模式也加:域名查询由系统服务代发,按程序拦不到,国内电脑抓包看到内核停着时名单程序要解析的域名从物理网卡发给路由器(结束后台服务 38 秒漏 109 个查询)。过滤层在逐程序那八条之后加八条,都只限定远端 53 端口、不限程序:`Dns-Loopback`、`Dns-Tun` 放行(权重 12),`Dns-TunExit` 阻止(13),`Dns53` 阻止(11),各 ConnectV4、ConnectV6 一条。代价:内核没在跑而保护还在的时候,名单外程序也解析不了域名,点断开就恢复。」\n b. 「- 仅指定程序模式下,名单外程序的域名查询不受影响。」换成:「- 仅指定程序模式下,连着时名单外程序的域名解析正常(经隧道);结束内核后物理网卡上没有发往 53 端口的包。」\n c. 「仅指定程序模式的过滤层按「连带范围」」那一段末尾「此模式不建立无程序条件的全局 Block，也不增加局域网豁免，名单外程序沿用原模式行为。」换成:「此模式不建立无程序条件的全局 Block，也不增加局域网豁免；末尾另有八条只限定远端 53 端口、不限程序的过滤器（见「域名查询端口不随局域网放行」）。名单外程序除此以外沿用原模式行为。」\n2. docs/winclient/分应用代理说明.md「已知局限与使用建议」第 2 条末尾加一句:「内核没在跑而保护还在的时候（重连、服务重启或升级、需人工处理），过滤层拦住整机发往 53 端口的查询，名单外程序也解析不了域名，点断开就恢复。系统里给物理网卡手工开了加密域名查询（443 或 853 端口）的，这条拦不到，用这个模式前要关掉。」\n3. docs/口径速查表.md 不动(派单方自己改)。\n\n五、交活说明写清:改了哪几处;BUILD、T-WFP、TEST 的结果。\n",
+  "background": "项目:Windows 客户端(.NET 9、C# 13)。winclient/WinClient.Core 是纯逻辑,测试 WinClient.Tests 只引用 Core。\n\n开工先读(全文):\n- winclient/WinClient.Core/Firewall/WfpPlanner.cs、KillSwitchApplier.cs\n- winclient/WinClient.Tests/WfpPlannerTests.cs、WfpApplierTests.cs、WfpLiveTests.cs\n- docs/winclient/断网保护加固说明.md「域名查询端口不随局域网放行」一节和它前面讲过滤器清单的几段、docs/winclient/分应用代理说明.md「已知局限与使用建议」\n\n坑与规矩:\n- 本机是开发机:不许安装、启动、停止本产品的后台服务,不许改防火墙、过滤层、路由、注册表和系统设置;不设 YUANC_WFP_LIVE。\n- 本单不新增任何起进程的代码。\n- 工位里不许装依赖;缺依赖、要改施工面外的文件、要放宽断言,停下交 blocked 并写 forks。\n- 命令单独一条执行:不要写 cd &&、管道、2>&1。\n- 构建前会自动取两个第三方件(winclient/third_party/cache/ 里有压缩包时不联网)。\n- 代码注释写中文,简短。",
+  "baseRef": "origin/main",
+  "nonGoals": [
+    "不改全部流量模式的过滤层计划",
+    "不改防火墙脚本、巡检、状态机、界面文字",
+    "不改泄漏检测判定",
+    "不打发布包,不改版本号,不做真机实测"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Firewall/WfpPlanner.cs",
+    "winclient/WinClient.Tests/WfpPlannerTests.cs",
+    "winclient/WinClient.Tests/WfpApplierTests.cs",
+    "winclient/WinClient.Tests/WfpLiveTests.cs",
+    "docs/winclient/断网保护加固说明.md",
+    "docs/winclient/分应用代理说明.md"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/design/**",
+    "docs/plans/**",
+    "docs/口径速查表.md",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.App/**",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-WFP",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~WfpPlannerTests|FullyQualifiedName~WfpApplierTests"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "两个测试类全绿,AppsPlanBlocksDnsPortForWholePc 真跑到。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 5400,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先照 goal 三(1)(2)改测试,再照 goal 二改代码。",
+    "加(3)。",
+    "改文档。",
+    "BUILD、T-WFP、TEST 全绿后交活。"
+  ]
+}

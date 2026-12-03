@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-APPS-CHILDREN-1203",
+  "slug": "yc-apps-children-1203",
+  "title": "仅指定程序模式自动带上名单程序启动的其他程序",
+  "goal": "一、要解决什么\n\n看板 WINCLIENT-APPS-CHILDREN-1203。仅指定程序模式按程序文件匹配,名单程序启动的、装在别的目录里的程序(系统 curl、powershell、git、node、WebView2、解到临时目录的更新程序)不在名单里,走直连。2026-12-03 国内电脑实测全部从国内出口。\n\n做法:连着的时候每 100 毫秒看一次进程表,顺着父子关系找出名单程序启动的程序,记下它的完整路径,写进一份内核会自动重读的本地规则集,同时补进过滤层,并重置它已经建立的 TCP 连接。路径记到磁盘,下次一启动就走隧道。默认开,界面可关。\n\n同单修一个毛病:FwpmGetAppIdFromFileName0 对不存在的文件返回 2 或 3,现在会让整套过滤层装不上、连接被拒。\n\n二、新文件\n\n2.1 winclient/WinClient.Core/Process/ProcessSnapshot.cs(命名空间 WinClient.Core.Process)\n - public sealed record ProcessEntry(int Pid, int ParentPid, long StartTicks, string? Path);  // StartTicks 是 FILETIME(UTC)\n - public interface IProcessSnapshot { IReadOnlyList<ProcessEntry> Snapshot(); }\n - public sealed class SystemProcessSnapshot : IProcessSnapshot:NtQuerySystemInformation(类别 5),缓冲不够(0xC0000004)就加大重试,最多 8 次,其他状态码抛 Win32Exception。x64 结构偏移(已实测):NextEntryOffset 在 0x00(4 字节)、CreateTime 在 0x20(8 字节)、UniqueProcessId 在 0x50、InheritedFromUniqueProcessId 在 0x58(各 8 字节)。IntPtr.Size 不是 8 时返回空表。路径用 OpenProcess(0x1000) + QueryFullProcessImageName(flags 0,缓冲 32767 字符),按 (Pid, StartTicks) 缓存,取不到的缓存 null,每次快照后丢掉已不在的。Pid 0 与 4 的路径直接 null。只读,不起进程。\n\n2.2 winclient/WinClient.Core/Client/ChildPrograms.cs(命名空间 WinClient.Core.Client)\n - public sealed record LearnedProgram(string Path, string By);  // By 是名单里那一项的完整路径\n - public sealed class ChildProgramTracker(IReadOnlyList<AppScope> scopes, string windowsDirectory, IReadOnlyList<string> neverDirectories),纯逻辑:\n   IReadOnlyList<LearnedProgram> Update(IReadOnlyList<ProcessEntry> processes, long nowTicks)\n   规则:\n   a. 记着「被跟踪的进程」:(Pid, StartTicks) → By、GoneTicks。本轮快照里没有这个 (Pid, StartTicks) 的,第一次缺席时记 GoneTicks=nowTicks;缺席满 60 秒丢掉。\n   b. 本轮进程按 StartTicks 从小到大处理。路径匹配任一 scope.Pattern(Regex,RegexOptions.CultureInvariant)的是根,By=该 scope.Selected,不产出。\n   c. 不是根的:父进程 = 被跟踪的进程里 Pid 等于 ParentPid、父 StartTicks ≤ 子 StartTicks、且父没有 GoneTicks 或子 StartTicks ≤ 父 GoneTicks 的那个(有多个取 StartTicks 最大的)。找不到父就不管。\n   d. 找到父:系统宿主(路径在 windowsDirectory 之下且文件名在下面名单里,不分大小写)既不产出也不跟踪;其余一律跟踪(By 取父的 By)。路径非空、以 .exe 结尾、Path.IsPathFullyQualified、长度 ≤ 260、没有控制字符、不在 neverDirectories 任一目录之下(目录边界按「目录加反斜杠」前缀比,不分大小写)的才产出 LearnedProgram。\n   系统宿主名单:svchost.exe services.exe lsass.exe csrss.exe smss.exe wininit.exe winlogon.exe explorer.exe dwm.exe sihost.exe RuntimeBroker.exe taskhostw.exe spoolsv.exe SearchHost.exe SearchIndexer.exe StartMenuExperienceHost.exe ShellExperienceHost.exe ctfmon.exe fontdrvhost.exe conhost.exe dllhost.exe WerFault.exe consent.exe userinit.exe\n   已经跟踪的 (Pid, StartTicks) 不再产出第二次。\n - public sealed class LearnedProgramStore(string? runRoot = null):run 目录取法照 RoutingSettingsStore。\n   string RuleSetPath = <run>\\apps-learned.json;记忆文件 <run>\\routing-learned.json,内容 {\"items\":[{\"path\":\"…\",\"by\":\"…\"}]}。\n   IReadOnlyList<LearnedProgram> Load():文件缺失、损坏、字段不对一律返回空;逐条校验(path 与 by 都要完整路径、.exe 结尾、≤260、无控制字符),不合格的那条丢掉;按 path 不分大小写去重;最多 128 条。\n   void Save(IReadOnlyList<LearnedProgram> items):先写规则集、再写记忆文件,各自 .tmp + Flush(true) + File.Move 覆盖,临时文件清掉。规则集内容:空时恰为 {\"version\":3,\"rules\":[]},非空时恰为 {\"version\":3,\"rules\":[{\"process_path_regex\":[RoutingRenderer.PathPattern(path)…]}]},按 path 不分大小写排序。\n - public sealed class ChildProgramGuard : IDisposable\n   public const int MaxLearned = 128; internal static readonly TimeSpan PollInterval = 100 毫秒; internal static readonly TimeSpan ResetDelay = 150 毫秒;\n   构造:(IProcessSnapshot processes, LearnedProgramStore store, string windowsDirectory, IReadOnlyList<string> neverDirectories, Func<TimeSpan, CancellationToken, Task>? delayAsync = null, Func<long>? nowTicks = null, Func<string, bool>? fileExists = null);构造时不读盘。\n   public string RuleSetPath;public IReadOnlyList<string> Learned(第一次取时读一次盘,之后读内存;按 path 不分大小写排序);\n   可设的回调:Action<IReadOnlyList<string>>? Extend、Action<IReadOnlyList<string>>? Reset、Action<string>? Journal、Action? Changed。\n   void Begin(IReadOnlyList<AppScope> scopes):停掉旧循环;读记忆;丢掉 By 不在 scopes.Selected 里的、文件已不存在的、路径已被某个 scope.Pattern 匹配的;建新 tracker;Save 一次(规则集文件在内核启动前一定存在)。读写盘异常往外抛。\n   void Start():没 Begin 过或已在跑就什么都不做;否则后台任务循环 { ScanOnce;有新路径就等 ResetDelay 再调 Reset(新路径);等 PollInterval }。\n   void Stop():取消循环,不等它结束;可重复调用。Dispose 等于 Stop。\n   internal IReadOnlyList<string> ScanOnce():取快照、Update、去掉已学到的与已满 128 条放不下的(第一次放不下时 Journal 一行「自动带上的程序已满 128 个，新的不再带上」);有新的:加进内存 → store.Save → Extend(全部 Learned) → Journal 一行「自动带上：」+ 新程序文件名(只写文件名,顿号分隔) → Changed;返回新路径。快照、写盘、Extend 抛的 IOException、UnauthorizedAccessException、Win32Exception、WfpException、InvalidOperationException 接住,Journal 一行「自动带上程序没成功：」+ ConnectJournal.Describe(ex),同一种异常类型只记一次,下一轮照跑;写盘失败的那批不进内存,下一轮重试。\n   void Configure(RoutingPolicy policy):IncludeChildren 为假就清空(内存与两个文件);为真且 Mode 是 Apps 就丢掉 By 不在 policy.Apps 里的并保存;其余不动。没有变化就不写盘。\n   内存、tracker 与 ScanOnce、Begin、Configure 用同一把锁;Reset、Journal、Changed 在锁外调。\n\n三、改动\n\n3.1 Client/RoutingSettings.cs:RoutingPolicy 加 public bool IncludeChildren { get; init; } = true;Create(mode, apps, bool includeChildren = true)。RoutingSettingsStore.Read 读可选布尔字段 children,没有就是 true,不是布尔按文件损坏处理;Write 在 IncludeChildren 为真时写出的内容与现在逐字节一致,为假时在末尾多一个 \"children\":false。\n3.2 Client/RoutingRenderer.cs:Render 加可选参数 string? learnedRuleSetPath = null。只在 Apps 模式且不为 null 时:名单两条规则之后、名单外 direct 之前插两条 {\"rule_set\":[\"apps-learned\"],\"ip_version\":6,\"action\":\"reject\"} 与 {\"rule_set\":[\"apps-learned\"],\"outbound\":\"proxy\"};route[\"rule_set\"](没有就建数组)追加 {\"type\":\"local\",\"tag\":\"apps-learned\",\"format\":\"source\",\"path\":learnedRuleSetPath}。为 null 时输出与现在逐字节一致。\n3.3 Network/ConnectionReaper.cs:ReapPolicy 加 public bool IncludeTunnel { get; init; };为真时源地址 172.19.0.0/30 不再豁免,0.0.0.0 与 127.0.0.0/8 仍豁免。为假时行为一字不变。\n3.4 Firewall/KillSwitchApplier.cs:\n   - IKillSwitch 加 void ExtendApps(IReadOnlyList<string> programs) { }(默认什么都不做)。\n   - 实现:不等 gate、不跑脚本。新增私有锁 wfpSync,保护 wfpPolicy、appsPrograms(上次 PlanApps 的程序并集,不是 Apps 策略时为 null)、appsExtra(不分大小写集合)以及对 wfp.Install 与 wfp.Remove 的调用(InstallWfp、RemoveWfp、巡检里的重装、RefreshAuthAsync 里的重装都进这把锁)。ExtendApps:把 programs 并进 appsExtra;wfp 为 null、wfp-off 存在、appsPrograms 为 null 时只记不装;并集与 appsPrograms 加已装的 extra 没有变化就不装;否则 PlanApps(并集)→ Install → 成功才更新 wfpPolicy。WfpException 往外抛。\n   - ApplyAppsAsync 的 createPolicy 改成在锁内算 PlanApps(filterPrograms 并上 appsExtra,不分大小写去重,总数超过 2080 时从 extra 里截断)。全部流量的 ApplyAsync、UpdateNodeAsync 装上以后 appsPrograms 置 null。RemoveAsync 与 RecoverAsync 成功移除过滤层后清空 appsPrograms 与 appsExtra。\n3.5 Firewall/WfpEngine.cs:NativeMemory.AppId 在返回码是 2 或 3(文件或目录不存在)时,改用自己算的标识:盘符经 QueryDosDevice 换成设备路径,再加路径余下部分,整串 ToLowerInvariant,末尾一个 NUL,UTF-16,包成 FWP_BYTE_BLOB(size 是字节数含 NUL)。QueryDosDevice 取不到就照旧抛 WfpException。拼串部分写成 internal static string? DeviceAppId(string path, Func<string, string?> device),盘符不是 X: 形式或 device 返回空时返回 null。\n3.6 Client/ClientController.cs(两个构造各加一个末位可选参数 ChildProgramGuard? children = null):\n   - private bool ChildrenOn => children is not null && activeRouting.Mode == RoutingMode.Apps && activeRouting.IncludeChildren;\n   - ConnectAsync:恢复记录与范围一致性检查之后、nicGuard 检查之前,ChildrenOn 就 children.Begin(activeScopes)。\n   - RenderedConfiguration 传 ChildrenOn ? children!.RuleSetPath : null。\n   - 新方法 FilterExecutables() = ScopeExecutables() 并上(ChildrenOn 时)children.Learned,不分大小写去重,总数不超过 2080;ApplyAppsAsync、ReapStaleConnections、PatrolNewExecutablesAsync 里传给 firewall.ApplyAppsAsync 与 reaper 的程序表改用它(PatrolNewExecutablesAsync 判断「有没有新增」仍只按 ScopeExecutables 比,套用时再并上 Learned)。\n   - SyncPatrol 末尾:protection 且 ChildrenOn 就 children.Start(),否则 children?.Stop()。Dispose 里 children?.Dispose()。\n   - 构造里接回调:Extend = firewall.ExtendApps;Reset = 取当前 session(为 null 或 reaper 为 null 就返回),reaper.Reap(new ReapPolicy(true, 路径, program, NodeIps(session), 既有写法的 auth) { IncludeTunnel = true }),IsOperational 的异常吞掉;Journal = WriteJournal;Changed = Publish。\n   - SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren = null):includeChildren 为 null 时沿用 routingSettings 里现有的值;写盘成功后 children?.Configure(policy)。提示文字不变。\n   - 快照加 RoutingChildren(routing.IncludeChildren)与 RoutingLearned(routing 是 Apps 且 IncludeChildren 时 children.Learned,否则空)。\n3.7 ClientSnapshot、Ipc/ControlProtocol.cs 的 ControlSnapshot 与两个隐式转换:加 bool RoutingChildren { get; init; } = true、string[] RoutingLearned(空数组归一成共享空值,照 RoutingApps 的写法)。ControlRequest 末尾加 bool? Children = null。ControlClient.SendAsync 末尾加 bool? children = null 并带进请求。IClientFacade 加 Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren) => SetRoutingAsync(mode, apps);ControlServer 的 set_routing 改调三参;ClientRuntime 实现三参。\n3.8 Client/ClientRuntime.cs:装配 new ChildProgramGuard(new SystemProcessSnapshot(), new LearnedProgramStore(), Environment.GetFolderPath(SpecialFolder.Windows), [服务程序所在目录, 内核程序所在目录])。测试包也装。\n3.9 WinClient.App:\n   - MainViewModel:RoutingChildren(get 快照值;set 变了就 RunAsync set_routing,mode 与 apps 用当前值,children 用新值);RoutingLearned;Refresh 里加两个 Notify。\n   - Views/RoutingPage.xaml:「按完整路径匹配;程序升级后路径变了要重新添加。」换成「同一安装目录里的程序自动算在内;升级换版本目录不用重新添加。」;「添加程序…」按钮之后加 ToggleButton(Style Yc.Switch,Margin 0,16,0,0,IsChecked 双向绑 RoutingChildren,AutomationProperties.Name「名单程序启动的其他程序也走澳洲出口」),内容照环境页的写法:标题「名单程序启动的其他程序也走澳洲出口」,下面小字「例如它调用的命令行工具、更新程序和内嵌浏览器;认出后记住,以后一启动就走澳洲出口。」;再下面(RoutingLearned.Count 大于 0 才显示)小标题「已自动带上的程序」和一个 ItemsControl,每项一行等宽小字完整路径,超宽省略、ToolTip 全文,没有移除按钮。\n   - 界面截图基准图不改(派单方重出)。\n3.10 docs/winclient/分应用代理说明.md:\n   a. 「连带范围」一节后加一节「名单程序启动的其他程序」:写清默认开、怎么认(每 100 毫秒看父子关系)、记在哪两个文件、规则集热更新约 0.1 秒生效、最多 128 个、系统宿主与本产品自己的程序不带、关掉开关就清空、改名单时清掉来源已不在名单的;不准之处:①第一次启动某个程序到认出来约 0.1~0.3 秒,这段里直连地址的连接可能从本地出去,之后不再有;②已建立的 UDP 会话不重置,最多延续到它空闲为止;③经系统服务、计划任务、COM 或商店应用宿主拉起的程序认不出父子关系,带不上;④中间进程存活不到 0.1 秒就退出的,它启动的程序可能认不出;⑤按路径带,同一个程序被别的软件启动时也走澳洲出口。\n   b. 「已知局限与使用建议」第 4 条改成:装在别的目录、由名单程序启动的程序会自动带上(见上一节);由系统或别的软件启动的(如系统托管的 WebView2、同平台另一个客户端)仍须手动加入。原条里「从本地 IP 登录同一账号可能出现同账号两地并发」那句保留。\n   c. 「设置与恢复记录」routing.json 那段补一句:`children` 缺省为 true,关掉开关才写 `false`。\n   d. 路由规则顺序那段补上两条 rule_set 规则的位置。\n   e. 「连带范围」第 8 条末尾补一句:程序文件不存在时(升级、卸载)过滤层按路径算标识照常安装,不再因此拒绝连接。\n\n四、测试(WinClient.Tests,新文件按类各一份;平台相关的照既有 WindowsFact 写法)\n ChildProgramTrackerTests:别处目录的子进程学到;cmd→curl 两级都学到且 By 是名单项;父的启动晚于子(pid 复用)不学;父已退出、子启动不晚于父退出学到,晚于的不学,退出满 60 秒后不学;Windows 目录下的 explorer.exe 不学不跟踪(它的子进程也不学),别处的 explorer.exe 学到;neverDirectories 之下不学(目录名只是前缀相同的要学);路径 null 的不学但它的子进程学到;非 .exe 不学但跟踪;同一进程不产出两次;根自己不产出。\n LearnedProgramStoreTests:往返、损坏与缺失返回空、不合格条目丢掉、去重、128 上限、规则集两种内容逐字、写完没有 .tmp 残留。\n ChildProgramGuardTests:Begin 清理三种(来源不在名单、文件不存在、已被名单范围覆盖)并写规则集;ScanOnce 次序 Save→Extend→Journal→Changed,Journal 只含文件名;写盘失败不进内存、下一轮补上;Extend 抛 WfpException 不往外抛;满 128 条;Start 没 Begin 不起循环、重复 Start 只一个循环;Stop 后不再扫;Reset 在 ResetDelay 之后、参数是新路径;Configure 三种。\n RoutingTests:children 缺省 true、false 往返、默认写盘内容不变;渲染 null 逐字节一致、给路径时规则位置与 rule_set 段逐字。\n StaleConnectionTests:IncludeTunnel 真假两种。\n WfpApplierTests:ExtendApps 在 Apps 策略下重装并集、重复调用不重装、Global 策略下不装、Remove 后清空、随后 ApplyApps 带上 extra、Install 失败不更新 wfpPolicy(巡检不误判)、超 2080 截断 extra。\n WfpPlannerTests 或新文件:DeviceAppId 三种。\n ProcessSnapshotTests(WindowsFact):快照里有本进程,Path 等于 Environment.ProcessPath(不分大小写),StartTicks 等于本进程 StartTime.ToFileTimeUtc(),ParentPid 大于 0。\n ControllerTests:IncludeChildren 为真时 Begin 在套保护之前、启动隧道的配置带 rule_set;为假或全部流量时不带;学到后 firewall.ExtendApps 与 reaper(IncludeTunnel、只含新路径)被调;SetRouting 的 children 缺省沿用与显式改;断开后循环停。用假 IProcessSnapshot 和临时目录的 LearnedProgramStore。\n IpcTests:children 与 learned 往返、旧快照缺字段取默认、set_routing 带 children 传到 facade(FakeFacade 加三参方法记录)。\n 既有测试断言一条不改;只许补夹具。有既有断言变红就停下交 blocked 写 forks。\n\n五、交活说明:改了哪几处;BUILD、T-CHILD、TEST 的结果。\n",
+  "background": "项目:Windows 客户端(.NET 9、C# 13)。winclient/WinClient.Core 是纯逻辑,测试 WinClient.Tests 只引用 Core,WinClient.App 是 WPF 界面。\n\n开工先读(全文):\n- winclient/WinClient.Core/Client/AppScope.cs、RoutingSettings.cs、RoutingRenderer.cs、ClientController.cs、ClientRuntime.cs、IClientFacade.cs、ConnectJournal.cs\n- winclient/WinClient.Core/Firewall/KillSwitchApplier.cs、WfpEngine.cs、WfpNative.cs、WfpPlanner.cs(不改)\n- winclient/WinClient.Core/Network/ConnectionReaper.cs、SystemTcpTable.cs(原生调用写法照它)\n- winclient/WinClient.Core/Ipc/ControlProtocol.cs、ControlServer.cs、ControlClient.cs\n- winclient/WinClient.App/MainViewModel.cs、Views/RoutingPage.xaml、Views/EnvironmentPage.xaml(开关写法照它)\n- winclient/WinClient.Tests/ControllerTests.cs(MemoryRouting、ScopeController、Timers、FireAndPublish)、StaleConnectionTests.cs、RoutingTests.cs、WfpApplierTests.cs、IpcTests.cs\n- docs/winclient/分应用代理说明.md\n\n坑与规矩:\n- 本机是开发机:不许安装、启动、停止本产品的后台服务,不许改防火墙、过滤层、路由、注册表和系统设置;不设 YUANC_WFP_LIVE。\n- 产品代码不新增任何起进程的代码。\n- 命名空间 WinClient.Core.Process 与 System.Diagnostics.Process 同名,引用系统那个要写全名。\n- JSON 一律 System.Text.Json,不装新依赖。\n- 日志与提示里不写完整路径、地址、端口;Journal 只写文件名。\n- 工位里不许装依赖;缺依赖、要改施工面外的文件、要放宽断言,停下交 blocked 并写 forks。\n- 命令单独一条执行:不要写 cd &&、管道、2>&1。\n- 构建前会自动取两个第三方件(winclient/third_party/cache/ 里有压缩包时不联网)。\n- 代码注释写中文,简短。界面文字照契约抄,不自己加。",
+  "baseRef": "origin/main",
+  "workbuddyTier": "hard",
+  "autoLand": false,
+  "nonGoals": [
+    "不改全部流量模式的任何行为",
+    "不改 WfpPlanner 与防火墙脚本",
+    "不改泄漏检测判定与自检判定",
+    "不装驱动、不用 ETW、不暂停别的进程",
+    "不打发布包,不改版本号,不做真机实测",
+    "不重出界面截图基准图"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Process/ProcessSnapshot.cs",
+    "winclient/WinClient.Core/Client/ChildPrograms.cs",
+    "winclient/WinClient.Core/Client/RoutingSettings.cs",
+    "winclient/WinClient.Core/Client/RoutingRenderer.cs",
+    "winclient/WinClient.Core/Client/ClientController.cs",
+    "winclient/WinClient.Core/Client/ClientRuntime.cs",
+    "winclient/WinClient.Core/Client/IClientFacade.cs",
+    "winclient/WinClient.Core/Network/ConnectionReaper.cs",
+    "winclient/WinClient.Core/Firewall/KillSwitchApplier.cs",
+    "winclient/WinClient.Core/Firewall/DisabledKillSwitch.cs",
+    "winclient/WinClient.Core/Firewall/WfpEngine.cs",
+    "winclient/WinClient.Core/Firewall/WfpNative.cs",
+    "winclient/WinClient.Core/Ipc/ControlProtocol.cs",
+    "winclient/WinClient.Core/Ipc/ControlServer.cs",
+    "winclient/WinClient.Core/Ipc/ControlClient.cs",
+    "winclient/WinClient.App/MainViewModel.cs",
+    "winclient/WinClient.App/Views/RoutingPage.xaml",
+    "winclient/WinClient.Tests/ChildProgramTrackerTests.cs",
+    "winclient/WinClient.Tests/LearnedProgramStoreTests.cs",
+    "winclient/WinClient.Tests/ChildProgramGuardTests.cs",
+    "winclient/WinClient.Tests/ProcessSnapshotTests.cs",
+    "winclient/WinClient.Tests/DeviceAppIdTests.cs",
+    "winclient/WinClient.Tests/RoutingTests.cs",
+    "winclient/WinClient.Tests/StaleConnectionTests.cs",
+    "winclient/WinClient.Tests/WfpApplierTests.cs",
+    "winclient/WinClient.Tests/ControllerTests.cs",
+    "winclient/WinClient.Tests/IpcTests.cs",
+    "winclient/WinClient.Tests/DiagnosticsWiringTests.cs",
+    "winclient/WinClient.Tests/LeakCheckIpcTests.cs",
+    "winclient/WinClient.Tests/UpdateIpcTests.cs",
+    "docs/winclient/分应用代理说明.md"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/design/**",
+    "docs/plans/**",
+    "docs/口径速查表.md",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.Core/Firewall/WfpPlanner.cs",
+    "winclient/WinClient.UiTests/Baselines/**",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-CHILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~ChildProgram"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "ChildProgramTrackerTests 与 ChildProgramGuardTests 全绿且真跑到。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 10800,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先写 2.2 三个类的测试与实现。",
+    "写 2.1、3.1~3.5 与测试。",
+    "接线 3.6~3.9 与测试。",
+    "改文档。",
+    "BUILD、T-CHILD、TEST 全绿后交活。"
+  ]
+}
