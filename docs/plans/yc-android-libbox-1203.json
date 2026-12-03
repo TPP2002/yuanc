@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "taskId": "ANDROID-LIBBOX-1203",
+  "slug": "yc-android-libbox-1203",
+  "title": "安卓连接库:一条命令备齐工具链并编出来,版本用锁文件钉死",
+  "goal": "一、要做什么\n\n看板 ANDROID-LIBBOX-1203(母卡 ANDROID-CLIENT-1203,负责人 2026-12-03「先做安卓」)。设计正本 docs/design/2026-12-03-安卓客户端/方案.md §4、§13。本单写两个 Python 脚本,让任何一台装了 OpenJDK 17 的 Windows x86_64 机器一条命令就能从官方来源备齐工具链、用 sing-box 1.14.7 上游自带的构建程序编出安卓连接库 libbox.aar,并用入库的锁文件钉死版本与校验值。2026-12-03 已在主机上用同样的步骤手工编通过(三种处理器约 150 秒,Go 模块已缓存时),本单把它做成脚本。\n\n二、锁文件 android/third_party/libbox.lock.json(新建,唯一的版本来源;脚本里不许另写一份地址或校验值)\n\n内容照抄下面这份(键的先后不变,两格缩进,ensure_ascii=False,文件以换行结尾);artifact 先写 null,编完用 --update-lock 填:\n{\n  \"_comment\": \"安卓连接库的版本锁:工具链下载按这里的地址、大小和 sha256 核对;artifact 由 scripts/android/build_libbox.py --update-lock 写入。Google 三个包的 sha256 由 2026-12-03 下载、且与 Google 官方仓库清单里 sha1 一致的文件算出。\",\n  \"singbox\": {\"repo\": \"https://github.com/SagerNet/sing-box.git\", \"tag\": \"v1.14.7\", \"commit\": \"36c518d82febfc36a2ce65ab5557ab14948e9afa\", \"variant\": \"libbox-legacy.aar\", \"platforms\": \"android/arm,android/arm64,android/amd64\"},\n  \"toolchain\": {\n    \"go\": {\"version\": \"1.26.11\", \"url\": \"https://go.dev/dl/go1.26.11.windows-amd64.zip\", \"size\": 75074581, \"sha256\": \"71ae086f0137e665f855a811cc119152b6a783e0bbc1b906e709f46d80141eb0\", \"dir\": \"go/1.26.11\"},\n    \"ndk\": {\"version\": \"28.0.13004108\", \"url\": \"https://dl.google.com/android/repository/android-ndk-r28-windows.zip\", \"size\": 748943210, \"sha256\": \"a561d7f0e2f2271fe387d0e8ea2a32afd52cfae257bcb487c860633fbebaec25\", \"dir\": \"sdk/ndk/28.0.13004108\"},\n    \"platform\": {\"version\": \"35\", \"url\": \"https://dl.google.com/android/repository/platform-35_r02.zip\", \"size\": 64273788, \"sha256\": \"0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0\", \"dir\": \"sdk/platforms/android-35\"},\n    \"sdkLicense\": \"24333f8a63b6825ea9c5514f83c2829b004d1fee\",\n    \"gomobile\": \"v0.1.12\",\n    \"jdk\": \"openjdk 17\"\n  },\n  \"artifact\": null\n}\n(上面 singbox 与 go/ndk/platform 各自写成一行是为了契约好读;落盘时按 json.dumps(indent=2) 的样子展开即可,键序不变。)\nartifact 填好后的样子:{\"file\": \"libbox.aar\", \"size\": <字节数>, \"sha256\": \"<64 位小写十六进制>\", \"builtOn\": \"windows-amd64\", \"builtAt\": \"<UTC,形如 2026-12-03T08:00:00Z>\"}。不许写机器名:锁文件会随源码包发给用户。\n\n三、scripts/android/toolchain.py(备工具链;函数本身跨平台,纯标准库)\n\n3.1 cache_root():环境变量 YC_ANDROID_TOOLCHAIN 有值就用它;否则 Windows 上是 C:\\yc-tc。不许默认放到 LOCALAPPDATA 下:调度台在副机上把 LOCALAPPDATA 换成每单一个的临时目录,NDK 路径太深,解压会超过 Windows 260 字符上限(2026-12-03 实测)。\n3.2 load_lock(path=None) 读锁文件,默认 <仓库根>/android/third_party/libbox.lock.json,仓库根由 Path(__file__).resolve().parents[2] 得出。\n3.3 下载 fetch(url, size, sha256, dest):dest 已在且大小与 sha256 都对 → 不下载直接用;否则下到同目录的 <文件名>.part-<进程号>,下完核大小与 sha256,对了用 os.replace 换上,不对就删掉 .part 文件并抛 ToolchainError,消息「校验不符:<文件名> 应为 <期望 sha256>,实得 <实际 sha256>」(大小不对同理写大小)。网络错误最多重试 3 次,每次从头下;urlopen 带 timeout=60。\n3.4 解压 unpack(zip_path, dest, marker):dest 下 marker 成立就跳过;dest 在但 marker 不成立 → 先删掉 dest 再解。解到 <dest>.tmp-<进程号>,压缩包只有一个顶层目录时把它剥掉(Go 包顶层是 go/,NDK 顶层是 android-ndk-r28/,平台包顶层是 android-35/),然后 os.replace 到 dest。\n3.5 各组件的 marker:Go 是 <dir>/VERSION 第一行等于 \"go\" + version;NDK 是 <dir>/source.properties 里有一行 Pkg.Revision = <version>(等号两边可有空格);平台是 <dir>/android.jar 存在且 <dir>/source.properties 里有 AndroidVersion.ApiLevel=<version>。\n3.6 SDK 许可:写 <根>/sdk/licenses/android-sdk-license,内容逐字节等于 b\"\\n\" + sdkLicense 的 ASCII(二进制写,不许变成 \\r\\n);已一致就不写。这是主机上已接受的那份 SDK 许可记录,照抄。\n3.7 ensure(lock) -> Toolchain:在 <根>/.toolchain.lock 上拿排他文件锁(Windows 用 msvcrt.locking,其他系统用 fcntl.flock;拿不到每秒重试,最多等 30 分钟,超时抛 ToolchainError「另一个进程占着工具链锁超过 30 分钟:<锁文件路径>」)后依次备 Go、NDK、平台、许可;下载前看根所在盘剩余空间,少于 6 GiB 抛 ToolchainError「<盘> 剩余空间不足 6 GiB,工具链放不下」。返回 dataclass Toolchain(root, go_root, sdk_root, ndk_root, platform_dir, gopath=<根>/gopath, gocache=<根>/gocache)。\n3.8 命令行:python scripts/android/toolchain.py ensure,备好后打印一行 JSON(上面各路径),退出码 0;出错打印错误消息,退出码 1。\n\n四、scripts/android/build_libbox.py(编连接库)\n\n4.1 开头先 sys.path.insert(0, str(Path(__file__).resolve().parent)) 再 import toolchain:验收用 python -I 跑,-I 不会把脚本目录放进 sys.path。\n4.2 只支持 Windows x86_64:否则打印「目前只支持在 Windows x86_64 上编安卓连接库」,退出码 2。\n4.3 找 JDK:JAVA_HOME 有值就用 <JAVA_HOME>/bin/java.exe 与 javac.exe;否则用 PATH 上的 java 与 javac,并由 java -XshowSettings:properties -version 输出里的 java.home 定出 JDK 目录。java --version 的输出要含 \"openjdk 17\"(上游构建程序就这么查),javac 要存在;不满足打印「需要 OpenJDK 17(java 与 javac);现在找到的是:<java --version 第一行或「没有」>」,退出码 1。之后子进程环境里 JAVA_HOME 设成这个 JDK 目录、PATH 前面加 <JDK>/bin。\n4.4 toolchain.ensure(lock)。\n4.5 源码:<根>/src/sing-box-<tag>。没有就 git clone --depth 1 --branch <tag> <repo> 到 <目录>.tmp-<进程号> 再改名。git rev-parse HEAD 必须等于 commit,否则打印「源码提交号不符:应为 <commit>,实得 <实际>」退出码 1;git status --porcelain --untracked-files=no 必须为空(已跟踪文件没被改过),否则打印「缓存里的 sing-box 源码被改过:<目录>」退出码 1。\n4.6 子进程环境(在 os.environ 的副本上改):GOROOT=go_root;GOPATH=gopath;GOCACHE=gocache;GOTOOLCHAIN=local;ANDROID_HOME=sdk_root;删掉 ANDROID_SDK_ROOT、ANDROID_NDK_HOME、ANDROID_NDK_ROOT、NDK(免得用到别的 NDK);GOTMPDIR、TMP、TEMP 都设成 <根>/tmp/<进程号>(先建好,结束时删掉,删不掉不报错:gomobile 的临时目录很深,放在副机的长临时路径下会超长);PATH 前面依次加 <go_root>/bin、<gopath>/bin、<JDK>/bin。GOPROXY 等其余变量照原环境。\n4.7 gomobile:在源码目录跑 go list -m -f {{.Version}} github.com/sagernet/gomobile,结果必须等于锁文件 gomobile,否则打印「源码要的 gomobile 版本是 <实际>,锁文件写的是 <锁>」退出码 1。<gopath>/bin 下没有 gomobile.exe 与 gobind.exe,或 <gopath>/bin/.gomobile-version 的内容不等于该版本,就 go install github.com/sagernet/gomobile/cmd/gomobile@<版本> github.com/sagernet/gomobile/cmd/gobind@<版本>,装完写版本戳。\n4.8 编:在 <根>/.build.lock 上拿排他文件锁(同 3.7 写法,最多等 60 分钟),从 4.5 到 4.10 都在锁里做(源码目录是共用的)。编之前删掉源码目录根下所有 *.aar;然后在源码目录跑 go run ./cmd/internal/build_libbox -target android -platform <platforms>(platforms 默认取锁文件,命令行 --platforms 可改)。完整输出写到 <根>/logs/build-<UTC 时间戳>-<进程号>.log,控制台只打印日志路径;失败时再打印日志最后 60 行,退出码 1。不许改上游构建程序的参数和编译标签。\n4.9 取产物:上游一次编出 libbox.aar(带 naive 出站)和 libbox-legacy.aar(不带),本 App 用锁文件 variant 指的那份(libbox-legacy.aar),原因见设计正本 §4。核它是 zip、含 classes.jar,并按 platforms 含对应的 jni/<abi>/libbox.so(android/arm→armeabi-v7a,android/arm64→arm64-v8a,android/amd64→x86_64,android/386→x86);核对不上打印缺哪条,退出码 1。复制到 --out(默认 <仓库根>/android/third_party/libbox/libbox.aar,先写同目录临时文件再 os.replace),然后删掉源码目录根下两份 *.aar。\n4.10 锁文件比对:算产物 size 与 sha256。锁文件 artifact 为 null 或与这次不同:打印「产物哈希与锁文件不同:锁文件 <旧 sha256 或「未记录」>,这次 <新 sha256>(gomobile 打包带时间戳,不判失败)」,不影响退出码。带 --update-lock 时把 artifact 写成第二节的样子(builtOn 固定 \"windows-amd64\",builtAt 用 UTC 秒级),其余各节原样保留、键序不变。\n4.11 成功时最后一行打印「连接库已编好:<产物路径>,<字节数> 字节,sha256=<哈希>,用时 <秒> 秒」,退出码 0。\n4.12 所有子进程(git、go、java、javac)一律 subprocess 加 creationflags=subprocess.CREATE_NO_WINDOW(非 Windows 传 0),不许 os.system、shell=True。\n\n五、测试 scripts/android/tests/(pytest,全部离线、只用 tmp_path,不碰真缓存、不联网)\n\npyproject.toml 的 [tool.pytest.ini_options] 里 testpaths 加 \"scripts/android/tests\",pythonpath 加 \"scripts/android\",其余不动。至少覆盖下面这些,合计不少于 15 条:\n- cache_root:设了 YC_ANDROID_TOOLCHAIN 用它;没设时 Windows 上是 C:\\yc-tc(非 Windows 跳过这一条用 pytest.mark.skipif,只这一条许跳)。\n- fetch:用 file:// 地址或替换 urllib.request.urlopen 喂本地字节。大小与 sha256 都对 → 文件就位、没有 .part 残留;sha256 不对 → 抛 ToolchainError 且消息含「校验不符」、dest 不存在、没有 .part 残留;大小不对同理;dest 已在且校验对 → 不调用下载(把 urlopen 换成一调就失败的假函数)。\n- unpack:单个顶层目录被剥掉;marker 已成立 → 不解;dest 在但 marker 不成立 → 删掉重解;解压中途出错不留下 dest。\n- 三种 marker 的判定各一条(成立与不成立)。\n- 许可文件:内容逐字节等于 b\"\\n24333f8a63b6825ea9c5514f83c2829b004d1fee\"。\n- 文件锁:同一进程里第二次拿同一把锁在超时(测试里把超时调成 1 秒)后抛 ToolchainError。\n- ensure:用假的锁文件(三个小 zip 放在 tmp_path,file:// 地址,自己算的 sha256)走通一遍,返回的路径都存在;再走一遍不下载。\n- 锁文件比对与 --update-lock:artifact 为 null 时打印「未记录」且不影响结果;--update-lock 只改 artifact、其余各节与键序不变、builtOn 为 windows-amd64、文本里没有本机机器名。\n- abi 映射与产物核对:缺一个 jni/<abi>/libbox.so 的假 aar 判失败。\n\n六、文档 docs/开工须知-安卓.md(新建,照抄下面全文)\n\n# 开工须知·安卓\n\n本文件只写安卓那部分的跑法;总则见 `docs/开工须知.md`,设计正本是 `docs/design/2026-12-03-安卓客户端/方案.md`。\n\n## 1. 编连接库\n\n- 要什么:Windows x86_64、OpenJDK 17(`JAVA_HOME` 指向它,或 PATH 上的 `java` 与 `javac`)、Git、Python 3.11 以上、能访问 go.dev、dl.google.com、github.com 与 Go 模块代理。\n- 命令:`python scripts/android/build_libbox.py`,产物在 `android/third_party/libbox/libbox.aar`,不入库。经调度台跑写 `tb run -- python scripts/android/build_libbox.py`,不写钉机参数。\n- 升级 sing-box 或工具链:先改 `android/third_party/libbox.lock.json` 里的版本、地址与校验值,再跑 `python scripts/android/build_libbox.py --update-lock`,把锁文件一起提交。\n- 工具链缓存默认在 `C:\\yc-tc`,环境变量 `YC_ANDROID_TOOLCHAIN` 可改。不要放到 `LOCALAPPDATA` 下:调度台在副机上会把它换成每单一个的临时目录,NDK 路径太深,解压会超过 Windows 路径长度上限。第一次要下载约 900 MB 的工具链和一批 Go 模块。\n- 用的是上游编出的不带 naive 出站的那份(`libbox-legacy.aar`),原因见设计正本 §4。\n- 产物哈希与锁文件不同只提示、不判失败(gomobile 打包带时间戳);源码提交号、gomobile 版本或工具链校验值不同判失败。\n",
+  "background": "项目:澳洲出口节点与客户端(外包)。安卓客户端的第二张施工单,与另一张 ANDROID-SCAFFOLD-1203(android/core 等)同时在做,两边施工面不重叠。\n\n开工先读(全文):\n- docs/design/2026-12-03-安卓客户端/方案.md(§4、§13)\n- 上游构建程序:编一次后在 <缓存根>/src/sing-box-v1.14.7/cmd/internal/build_libbox/main.go 与 cmd/internal/build_shared/sdk.go,或 GitHub SagerNet/sing-box 标签 v1.14.7 的同名文件(找 SDK 靠 ANDROID_HOME/licenses/android-sdk-license,NDK 版本钉死 28.0.13004108,查 java --version 含 openjdk 17,要 GOPATH/bin 下有 gobind.exe)\n- scripts/kernel/check_configs.py(本仓 Python 脚本的写法,NOWIN 常量)\n- android/.gitignore(third_party/libbox/ 已忽略)\n- pyproject.toml\n\n规矩:\n- 命令单独一条执行,不要用 cd &&、管道、2>&1 或分号。\n- 跑 build_libbox.py / toolchain.py 从官方来源把锁文件钉死的工具链下载进缓存目录,是本卡要做的事,算正常构建;除此之外不装任何东西(不装 JDK、不 pip install、不改系统环境变量)。缓存目录写不进去、下载不了、没有 OpenJDK 17,就停下交 blocked 并写 forks。\n- Windows 子进程一律 CREATE_NO_WINDOW,不许弹窗(验收 NOWINDOW 会逐个查)。\n- 不读写任何 secrets/ 目录。\n- 需要改施工面以外的文件、或想放宽本契约的任何一条断言,停下交 forks,不自己定。",
+  "baseRef": "origin/main",
+  "nonGoals": [
+    "不建 App 模块、不改 android/ 下锁文件以外的任何东西",
+    "不备 App 编译要的构建工具(build-tools)与 adb,留给 ANDROID-CONNECT-1203",
+    "不支持 Linux、macOS 编连接库(脚本在这些系统上给出明确提示即可)",
+    "不把连接库接进检查流程(安卓检查),留给 App 模块那张卡",
+    "不改上游 sing-box 源码与它的构建程序参数"
+  ],
+  "allowedPaths": [
+    "scripts/android/**",
+    "android/third_party/libbox.lock.json",
+    "docs/开工须知-安卓.md",
+    "pyproject.toml"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    ".gitattributes",
+    "requirements-dev.txt",
+    "android/core/**",
+    "android/app/**",
+    "android/gradle/**",
+    "android/gradlew",
+    "android/gradlew.bat",
+    "android/.gitignore",
+    "android/settings.gradle.kts",
+    "android/build.gradle.kts",
+    "android/gradle.properties",
+    "authserver/**",
+    "node/**",
+    "winclient/**",
+    "scripts/kernel/**",
+    "scripts/release/**",
+    "docs/design/**",
+    "docs/plans/**",
+    "docs/开工须知.md",
+    "docs/口径速查表.md"
+  ],
+  "acceptance": [
+    {
+      "id": "UNIT",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "scripts/android/tests"
+      ],
+      "required": true,
+      "timeoutSec": 600,
+      "note": "脚本单测,全部离线。"
+    },
+    {
+      "id": "LOCK",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-I",
+        "docs/plans/checks/yc_android_libbox_1203.py",
+        "lock"
+      ],
+      "required": true,
+      "timeoutSec": 120,
+      "note": "锁文件的版本与校验值与契约一字不差,产物一节已填,没写机器名。"
+    },
+    {
+      "id": "NOWINDOW",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-I",
+        "docs/plans/checks/yc_android_libbox_1203.py",
+        "nowindow"
+      ],
+      "required": true,
+      "timeoutSec": 120
+    },
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-I",
+        "docs/plans/checks/yc_android_libbox_1203.py",
+        "build"
+      ],
+      "required": true,
+      "timeoutSec": 5400,
+      "note": "真编一次并核产物;调度台多半派到副机,第一次要下载约 900 MB 工具链与 Go 模块,较慢。"
+    },
+    {
+      "id": "PYTEST-ALL",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "-q"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "改了 pytest 配置,全量测试照样全绿。"
+    },
+    {
+      "id": "RUFF",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-m",
+        "ruff",
+        "check",
+        "."
+      ],
+      "required": true,
+      "timeoutSec": 300
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 10800,
+  "repoRoot": "E:/yuanc",
+  "workbuddyTier": "hard",
+  "steps": [
+    "读 background 列出的文件。",
+    "先写第五节测试,再写第三、四节两个脚本。",
+    "按第二节写锁文件(artifact 为 null),跑一次 python scripts/android/build_libbox.py --update-lock 把 artifact 填上。",
+    "按第五节改 pyproject.toml,按第六节写文档。",
+    "UNIT、LOCK、NOWINDOW、BUILD、PYTEST-ALL、RUFF 全绿后交活;交活说明另写一段给不懂编程的人看的大白话总结,写明这次编用了多少秒、产物多大。"
+  ]
+}
