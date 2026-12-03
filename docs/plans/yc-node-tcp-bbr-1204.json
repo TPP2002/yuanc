@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "taskId": "NODE-TCP-BBR-1204",
+  "slug": "yc-node-tcp-bbr-1204",
+  "title": "节点安装时把 TCP 拥塞算法设成 BBR,撤回时恢复",
+  "goal": "一、要做什么\n\n看板 NODE-TCP-BBR-1204。节点 `exitnode init` 时把系统 TCP 拥塞控制算法设成 BBR,开机自动生效;撤回(rollback / uninstall)时恢复成 cubic 并删掉设置文件。\n原因:中国到澳洲家宽来回约 300 毫秒(2026-12-04 从上海电信实测 290~350 毫秒),晚高峰丢包;系统默认的 cubic 一丢包就把发送速度砍半,经节点下载、看视频容易卡。BBR 按测到的带宽和时延发包,丢包时不乱降速。\n(派单方已在真机上用运行时命令临时切到 bbr 验证内核支持:Debian 12、内核 6.1.0-57-amd64,`tcp_available_congestion_control` 为 `reno cubic bbr`。本单不碰真机。)\n\n二、改法\n\n2.1 新模块 node/exitnode/tcptune.py:\n- 常量:DROPIN = \"/etc/sysctl.d/60-exitnode-tcp.conf\";KEY = \"net.ipv4.tcp_congestion_control\";RESTORE = \"cubic\";AVAILABLE = \"/proc/sys/net/ipv4/tcp_available_congestion_control\";STEP = \"传输算法\"。\n- 常量 CONTENT,逐字为(三行,末尾带换行):\n\"# 由 exitnode 安装程序写入,撤回时删除。\\n# 中国到澳洲的线路长、晚高峰丢包,默认的 cubic 遇丢包就降速;BBR 按测到的带宽和时延发包。\\nnet.ipv4.tcp_congestion_control = bbr\\n\"\n- available(runner) -> bool:先 runner.run([\"modprobe\", \"tcp_bbr\"], check=False)(退出值不看);再读 AVAILABLE(不存在当空串);返回 \"bbr\" 是否在按空白切开的列表里。\n- apply(runner) -> None:runner.write_file(DROPIN, CONTENT, 0o644),再 runner.run([\"sysctl\", \"-q\", \"-p\", DROPIN])(check 用默认 True,失败就抛,由安装流程按失败项报出)。两步都可重复执行(幂等)。\n- undo(runner) -> None:DROPIN 不存在时什么都不做;存在时先 runner.run([\"sysctl\", \"-q\", \"-w\", KEY + \"=\" + RESTORE]),成功后再 runner.remove(DROPIN)。先恢复再删:恢复失败就抛,文件留着,下次撤回再试。\n\n2.2 node/exitnode/manifest.py:\n- _validate_undo 的撤回类型白名单加 \"sysctl\"。kind 为 \"sysctl\" 时,spec 必须恰好等于 {\"kind\": \"sysctl\", \"path\": tcptune.DROPIN}(多一个键、少一个键、路径不同都拒),报错文字「只允许撤回本项目的系统设置文件」。\n- _undo 里 \"sysctl\" 类型调用 tcptune.undo(self.runner)。\n- 已有的五种类型和 daemon_reexec 的限制一字不改。\n\n2.3 node/exitnode/config.py 与 node/examples/config.example.toml:\n- Node 加字段 tcp_bbr: bool = True;沿用现有布尔配置项的校验写法(不是布尔值就按现有方式报「配置项无效」类错误,写法照抄已有布尔项)。\n- 示例配置 [node] 段末尾(country 那行之后)加两行,注释逐字:\n  # 节点发数据用 BBR 算法:中国到澳洲线路长、晚高峰丢包时比系统默认的 cubic 快得多;设为 false 则安装时不改这项系统设置\n  tcp_bbr = true\n\n2.4 node/exitnode/cli.py 的 _install:\n- 位置:「启用隧道服务」那一步之后、「启用更新收尾服务」之前(隧道先起来,这一步出错不影响隧道已经在跑)。\n- config.node.tcp_bbr 为 False:整段跳过,不调任何命令,不加任何成功项文字。\n- 为 True 时按顺序:\n  a. 清单里没有 STEP 这一步、而 DROPIN 已存在:raise ValueError(\"已有同名系统设置文件未在本安装清单中，请联系维护人员\")(和服务文件一样拒绝认领,撤回时也不许删别人的文件)。\n  b. 清单里 STEP 已完成(done_at 非空):直接走 apply(STEP, ..., ...),它会跳过,不探测、不调命令(重复 init 不能多出 modprobe / sysctl 调用)。\n  c. 清单里没有完成的 STEP:先 tcptune.available(runner);为 False 时 successful 追加「传输算法：内核没有 BBR，保持系统默认，跳过」(全角冒号和逗号,与现有提示一致),不写文件、不记清单步骤;为 True 时 apply(STEP, lambda: tcptune.apply(runner), {\"kind\": \"sysctl\", \"path\": tcptune.DROPIN})。\n- 改成 false 以后不自动撤回已装的设置(要撤回用 rollback / uninstall),在 2.5 的文档里写明。\n\n2.5 文档 docs/node/服务加固说明.md:在「出口连接 TTL 与客户端一致」一节之后加一节「### 传输算法(BBR)」,写清:为什么改(线路长、丢包、cubic 降速);改了哪个文件、内容是什么;init 当场生效、开机由系统按 /etc/sysctl.d 自动加载(内核按需自动载入 tcp_bbr 模块);撤回时先恢复 cubic 再删文件;开关 node.tcp_bbr 与「改成 false 不自动撤回」;内核没有 BBR 时跳过;和上一节「不用 sysctl 改全局默认值」为什么不冲突(TTL 是目标网站看得见的包特征,只该改隧道账户的出口连接;拥塞算法只管本机发包快慢,节点是本项目专用的机器,用独立文件设置,撤回时恢复系统默认)。\n另在本文件「真机待验证」列表末尾加一条(未实测,不写结论):真机 init 后 `cat /proc/sys/net/ipv4/tcp_congestion_control` 为 bbr;重启后仍为 bbr;uninstall 后为 cubic、/etc/sysctl.d/60-exitnode-tcp.conf 已删。\nnode/README.md 里如果有列安装步骤或撤回类型的地方,同步补一句;没有就不动。\n\n三、测试(新文件 node/tests/test_tcp_bbr.py,先写、先跑红,再改代码)\n\n照 node/tests 其他文件的写法 `from test_cli import CONFIG, fake` 复用共用夹具。共用夹具 fake()(node/tests/test_cli.py)补三样,属于旧夹具适配:responses 加 (\"modprobe\",): CompletedResult() 和 (\"sysctl\",): CompletedResult();files 加 AVAILABLE 路径,内容 \"reno cubic bbr\\n\"。其他测试文件里自己造 FakeRunner 跑 init 的,同样只补这三样。已有断言一条不许改松、不许删。\n\n至少这些用例(名字自定,每条断言写实):\n3.1 init 返回 0;DROPIN 内容逐字等于 CONTENT,权限 0o644;调用里有 (\"modprobe\", \"tcp_bbr\") 与 (\"sysctl\", \"-q\", \"-p\", DROPIN),且 modprobe 在 sysctl 之前;清单里 STEP 的 undo 恰为 {\"kind\": \"sysctl\", \"path\": DROPIN};步骤次序「启用隧道服务」<「传输算法」<「启用更新收尾服务」;输出含「传输算法：已完成」。\n3.2 连跑两次 init:第二次没有新的 modprobe、sysctl 调用,DROPIN 内容不变。\n3.3 rollback 与 uninstall 各一条(参数化):(\"sysctl\", \"-q\", \"-w\", \"net.ipv4.tcp_congestion_control=cubic\") 出现在 (\"remove\", DROPIN) 之前;撤回后 DROPIN 不在。\n3.4 撤回时恢复命令失败(把 (\"sysctl\", \"-q\", \"-w\") 的应答设成退出值 1):DROPIN 仍在,清单里 STEP 这一步还在;撤回结果按现有方式报失败(照现有失败汇总的写法断言)。\n3.5 内核没有 BBR(AVAILABLE 内容 \"reno cubic\\n\"):init 返回 0;输出含「传输算法：内核没有 BBR，保持系统默认，跳过」;没写 DROPIN;没有 (\"sysctl\", \"-q\", \"-p\", ...) 调用;清单里没有 STEP。\n3.6 配置 tcp_bbr = false:init 返回 0;没有任何 modprobe、sysctl 调用;没写 DROPIN;清单里没有 STEP;输出不含「传输算法」。\n3.7 DROPIN 已存在(内容 \"FOREIGN\")且清单里没有这一步:init 返回 1,输出含「已有同名系统设置文件未在本安装清单中」;随后 rollback 后 DROPIN 内容仍是 \"FOREIGN\"。\n3.8 清单校验:清单文件里某步 undo 写成 {\"kind\": \"sysctl\", \"path\": \"/etc/sysctl.d/99-other.conf\"} 时 Manifest(...) 抛 ValueError;多一个键 {\"kind\": \"sysctl\", \"path\": DROPIN, \"x\": 1} 同样抛。\n3.9 配置:tcp_bbr = \"yes\" 时加载配置报错;不写这一项时默认 True。\n\n四、交活说明\n\n照常写改了哪些文件、各验收项结果;另写一段给不懂编程的人看的大白话总结(三五句,不出现代码和路径)。",
+  "background": "项目:澳洲出口节点与一键客户端(外包,仓库 E:/yuanc)。节点是 Debian 12 上的 Python 标准库程序(node/exitnode),装在客户自己的小主机上,只跑本项目的服务;安装流程是 node/exitnode/cli.py 的 _install,每一步先把撤回方案记进安装清单(node/exitnode/manifest.py)再执行,撤回时按清单倒序撤。\n\n开工先读(全文):\n- node/exitnode/cli.py 的 _install(第 205~490 行左右)与 rollback / uninstall 的处理\n- node/exitnode/manifest.py(全文)\n- node/exitnode/runner.py 的 FakeRunner(第 283 行起)\n- node/exitnode/config.py(Node 段与布尔项校验)、node/examples/config.example.toml\n- node/tests/test_cli.py 的 fake()(第 81~125 行)与 test_timer_hardware_init_is_idempotent_and_undo_is_reverse、test_foreign_hardware_file_is_neither_overwritten_nor_removed(同类写法的范本)\n- docs/node/服务加固说明.md(「出口连接 TTL 与客户端一致」一节与「真机待验证」)\n\n项目红线(任何任务都生效):只动本项目自己的服务、路由、防火墙规则和本项目写的系统设置文件,不碰别人的;凭据不入库、不入日志;安装更新幂等、可回退;真机没测的不标通过;不在真机上跑任何东西。\n\n本仓跑法:Python 仓,根目录 pyproject.toml 带 pytest 配置;验收命令由派单器在工位里跑。工位里不许装依赖,缺依赖停下交 blocked。遇到契约没写到、要做设计判断的地方停下交 blocked,写结构化 forks,不自己定。\n\n卡面:看板 yuanc 项目 NODE-TCP-BBR-1204。",
+  "baseRef": "origin/main",
+  "nonGoals": [
+    "不改 sing-box 配置(多路复用、Hysteria2 带宽、TCP Fast Open 都不动)",
+    "不改网卡排队规则(不设 net.core.default_qdisc)",
+    "不加 check / status 的检查层,不改看门狗与救援程序",
+    "不改升级流程(updater),不改客户端、鉴权服务、安卓",
+    "不在真机或本机系统上执行任何 sysctl / modprobe"
+  ],
+  "allowedPaths": [
+    "node/exitnode/tcptune.py",
+    "node/exitnode/manifest.py",
+    "node/exitnode/cli.py",
+    "node/exitnode/config.py",
+    "node/examples/config.example.toml",
+    "node/tests/**",
+    "node/README.md",
+    "docs/node/服务加固说明.md"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    "pyproject.toml",
+    "requirements-dev.txt",
+    "node/exitnode/rescue/**",
+    "node/exitnode/updater/**",
+    "node/exitnode/proxy/**",
+    "authserver/**",
+    "winclient/**",
+    "android/**",
+    "scripts/**",
+    "docs/plans/**",
+    "docs/design/**",
+    "docs/口径速查表.md",
+    "docs/授权页.md"
+  ],
+  "acceptance": [
+    {
+      "id": "T-BBR",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "node/tests/test_tcp_bbr.py"
+      ],
+      "required": true,
+      "timeoutSec": 600,
+      "failsOnBase": true,
+      "note": "第三节新用例全绿且真跑到(通过数不少于 10,含 3.3 的两条参数化)。"
+    },
+    {
+      "id": "NODE",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "node/tests",
+        "authserver/tests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    },
+    {
+      "id": "RUFF",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-m",
+        "ruff",
+        "check",
+        "node",
+        "authserver"
+      ],
+      "required": true,
+      "timeoutSec": 300
+    }
+  ],
+  "steps": [
+    "读 background 列出的文件。",
+    "按第三节写 node/tests/test_tcp_bbr.py 并补共用夹具;申请 T-BBR,确认在旧代码上失败(证红)。",
+    "按第二节 2.1~2.4 改代码,2.5 改文档。",
+    "T-BBR、NODE、RUFF 全绿后交活;交活说明照第四节写。"
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 7200,
+  "repoRoot": "E:/yuanc"
+}
