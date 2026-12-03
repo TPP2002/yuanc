@@ -30,6 +30,7 @@ class Toolchain:
     sdk_root: Path
     ndk_root: Path
     platform_dir: Path
+    build_tools: Path
     gopath: Path
     gocache: Path
 
@@ -106,7 +107,7 @@ def component_marker(kind, version):
             if kind == "go":
                 return (path / "VERSION").read_text(encoding="utf-8").splitlines()[0] == "go" + version
             text = (path / "source.properties").read_text(encoding="utf-8")
-            key = "Pkg.Revision" if kind == "ndk" else "AndroidVersion.ApiLevel"
+            key = "Pkg.Revision" if kind in ("ndk", "buildTools") else "AndroidVersion.ApiLevel"
             matched = re.search(rf"^\s*{re.escape(key)}\s*=\s*{re.escape(version)}\s*$", text, re.M)
             return bool(matched) and (kind != "platform" or (path / "android.jar").is_file())
         except (OSError, IndexError, UnicodeError):
@@ -164,7 +165,7 @@ def ensure(lock):
     root.mkdir(parents=True, exist_ok=True)
     config = lock["toolchain"]
     with file_lock(root / ".toolchain.lock"):
-        for name in ("go", "ndk", "platform"):
+        for name in ("go", "ndk", "platform", "buildTools"):
             item = config[name]
             dest = root / item["dir"]
             marker = component_marker(name, item["version"])
@@ -183,6 +184,7 @@ def ensure(lock):
         gocache.mkdir(parents=True, exist_ok=True)
         return Toolchain(root, root / config["go"]["dir"], sdk_root,
                          root / config["ndk"]["dir"], root / config["platform"]["dir"],
+                         root / config["buildTools"]["dir"],
                          gopath, gocache)
 
 

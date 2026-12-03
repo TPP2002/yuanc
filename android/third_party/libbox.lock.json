@@ -29,6 +29,13 @@
       "sha256": "0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0",
       "dir": "sdk/platforms/android-35"
     },
+    "buildTools": {
+      "version": "35.0.0",
+      "url": "https://dl.google.com/android/repository/build-tools_r35_windows.zip",
+      "size": 59878107,
+      "sha256": "5753c679a1b90bcf6fbc9945a2ce39dfb9e74f1df0831a1e1866ae5b594326f0",
+      "dir": "sdk/build-tools/35.0.0"
+    },
     "sdkLicense": "24333f8a63b6825ea9c5514f83c2829b004d1fee",
     "gomobile": "v0.1.12",
     "jdk": "openjdk 17"

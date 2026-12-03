@@ -2,6 +2,7 @@
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import platform
@@ -101,6 +102,40 @@ def source_dir(tc, config, env):
     return source
 
 
+def libbox_key(lock, platforms):
+    config = lock["toolchain"]
+    values = {"commit": lock["singbox"]["commit"], "variant": lock["singbox"]["variant"],
+              "platforms": platforms, "go": config["go"]["sha256"],
+              "ndk": config["ndk"]["sha256"], "platform": config["platform"]["sha256"],
+              "gomobile": config["gomobile"]}
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def atomic_copy(source, destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f"{destination.name}.tmp-{os.getpid()}")
+    try:
+        shutil.copyfile(source, temporary)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def ensure_aar(lock, tc, jdk, out):
+    out = Path(out)
+    key = libbox_key(lock, lock["singbox"]["platforms"])
+    key_file = out.with_name("libbox.key")
+    if out.is_file() and key_file.is_file() and key_file.read_text(encoding="utf-8") == key:
+        return out
+    cached = tc.root / "artifacts" / f"libbox-{key}.aar"
+    if cached.is_file():
+        atomic_copy(cached, out)
+        key_file.write_text(key, encoding="utf-8")
+    else:
+        build(argparse.Namespace(platforms=None, out=str(out), update_lock=False), lock, tc, jdk)
+    return out
+
+
 def build(args, lock, tc, jdk):
     started = time.monotonic()
     temp = tc.root / "tmp" / str(os.getpid())
@@ -109,6 +144,8 @@ def build(args, lock, tc, jdk):
     env.update({"GOROOT": str(tc.go_root), "GOPATH": str(tc.gopath), "GOCACHE": str(tc.gocache),
                 "GOTOOLCHAIN": "local", "ANDROID_HOME": str(tc.sdk_root), "JAVA_HOME": str(jdk),
                 "GOTMPDIR": str(temp), "TMP": str(temp), "TEMP": str(temp)})
+    env.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory",
+                "GIT_CONFIG_VALUE_0": (tc.root / "src" / f"sing-box-{lock['singbox']['tag']}").as_posix()})
     for name in ("ANDROID_SDK_ROOT", "ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "NDK"):
         env.pop(name, None)
     env["PATH"] = os.pathsep.join([str(tc.go_root / "bin"), str(tc.gopath / "bin"),
@@ -158,6 +195,9 @@ def build(args, lock, tc, jdk):
                 (source / name).unlink(missing_ok=True)
             size, sha = out.stat().st_size, toolchain.sha256_file(out)
             update_artifact(lock, toolchain.LOCK_PATH, size, sha, args.update_lock)
+            key = libbox_key(lock, platforms)
+            atomic_copy(out, tc.root / "artifacts" / f"libbox-{key}.aar")
+            out.with_name("libbox.key").write_text(key, encoding="utf-8")
             print(f"连接库已编好:{out},{size} 字节,sha256={sha},用时 {time.monotonic() - started:.0f} 秒")
     finally:
         shutil.rmtree(temp, ignore_errors=True)

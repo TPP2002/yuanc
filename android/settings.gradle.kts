@@ -7,3 +7,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "yuanc-android"
 include(":core")
+include(":app")
