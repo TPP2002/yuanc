@@ -62,6 +62,15 @@ def test_windows_exact_golden_and_no_fallback(inputs):
     assert "obfs" not in config["outbounds"][0]
 
 
+def test_android_exact_golden(inputs):
+    # 安卓 App 的本地渲染器读这份样本比对(docs/design/2026-12-03-安卓客户端/方案.md §5)。
+    ctx, device = inputs
+    actual = {"_comment": "测试向量,不是真凭据", **render_android_subscription(ctx, device)}
+    assert json.dumps(actual, ensure_ascii=False, indent=2) + "\n" == (
+        GOLDEN / "client-android.json"
+    ).read_text(encoding="utf-8")
+
+
 def test_urltest_tolerance_key_order_and_validation(inputs):
     ctx, device = inputs
     urltest = render_client_windows(ctx, device)["outbounds"][2]

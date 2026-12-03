@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Windows 批处理在 LF 下偶有标签跳转出错,Gradle 包装器照官方仓库用 CRLF
+android/gradlew.bat text eol=crlf

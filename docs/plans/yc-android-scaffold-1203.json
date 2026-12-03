@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "taskId": "ANDROID-SCAFFOLD-1203",
+  "slug": "yc-android-scaffold-1203",
+  "title": "搭安卓工程骨架:配对文件解析和连接配置生成先做对",
+  "goal": "一、要做什么\n\n看板 ANDROID-SCAFFOLD-1203(母卡 ANDROID-CLIENT-1203,负责人 2026-12-03「先做安卓」)。设计正本 docs/design/2026-12-03-安卓客户端/方案.md §5。本单在仓库根的 android/ 里搭 Gradle 工程,只建一个纯 Kotlin、纯 JVM 的模块 core,把电脑版的两样东西移植过来并用同一批测试钉死:配对文件解析校验、本地连接配置渲染。安卓 App 模块不在本单。\n\n二、工程(包装器已在主干:android/gradlew、gradlew.bat、gradle/wrapper/*,Gradle 8.10.2,不许改)\n\n2.1 android/settings.gradle.kts:pluginManagement 仓库 gradlePluginPortal()、google()、mavenCentral();dependencyResolutionManagement 用 RepositoriesMode.FAIL_ON_PROJECT_REPOS,仓库 google()、mavenCentral();rootProject.name = \"yuanc-android\";include(\":core\")。\n2.2 android/gradle/libs.versions.toml:kotlin = \"2.1.0\";kotlinx-serialization-json = \"1.7.3\";junit-jupiter = \"5.11.3\";插件 kotlin-jvm、kotlin-serialization 用同一个 kotlin 版本。版本一律写死,不用 + 或范围。\n2.3 android/build.gradle.kts:只用 alias(...) apply false 声明上面两个插件。\n2.4 android/gradle.properties:org.gradle.daemon=false、org.gradle.jvmargs=-Xmx1g -Dfile.encoding=UTF-8、kotlin.code.style=official。\n2.5 android/core/build.gradle.kts:插件 kotlin-jvm 与 kotlin-serialization;kotlin { jvmToolchain(17) };依赖 kotlinx-serialization-json;测试依赖 kotlin(\"test\")、junit-jupiter、junit-platform-launcher(testRuntimeOnly);tasks.test 里 useJUnitPlatform(),并 systemProperty(\"yc.repoRoot\", rootDir.parentFile.absolutePath),测试用它找仓库根。不得引用任何 com.android 插件。\n\n三、配对文件解析(包 com.yuanc.client.core.pairing)\n\n照抄 winclient/WinClient.Core/Pairing/PairingFile.cs 的规则、顺序和提示语,移植成 Kotlin:\n3.1 NodeInfo.kt:data class NodeInfo(host: String, realityPort: Int, hy2Port: Int, sni: String, realityPublicKey: String, shortId: String, uuid: String, hy2Password: String, hy2ServerName: String = \"exitnode\", hy2Certificate: List<String> = emptyList(), hy2ObfsPassword: String = \"\", timeZone: String = \"\", country: String = \"\")。JSON 键名是蛇形(host、reality_port、hy2_port、sni、reality_public_key、short_id、uuid、hy2_password、hy2_server_name、hy2_certificate、hy2_obfs_password、time_zone、country),默认值与 winclient/WinClient.Core/Auth/AuthModels.cs 的 NodeInfo 一致。\n3.2 PairingFormatException.kt:class PairingFormatException(message: String) : Exception(message)。\n3.3 PairingFile.kt:class PairingFile(val rawJson: String, val node: NodeInfo, val displayName: String, val warning: String?),伴生对象里 fun parse(json: String): PairingFile;任何不合格都抛 PairingFormatException,消息逐字照抄 PairingFile.cs(注意有的用全角逗号「，」、有的用半角逗号「,」,一个字符都不能改)。\n3.4 与 C# 行为对齐的细节(C# 用的是 System.Text.Json,下面每条都按它的行为来):\n  a. JSON 本身解析不了、必填键缺失、类型不对(端口写成字符串、小数、null 或超出 32 位整数;字符串字段写成数字;hy2_certificate 不是字符串数组)→「配对文件格式不正确或缺少必填字段，请重新导出。」\n  b. 字符串类字段值是 JSON null 时不算格式错误,当缺值,落到该字段自己的提示(例:uuid 为 null →「设备标识必须是第四版设备唯一标识。」;sni 为 null →「配对文件缺少连接校验名称。」)。\n  c. 根不是对象、没有 format、format 不是字符串或不在 ycpair/1、ycpair/2、ycpair/3 里 →「配对文件版本不正确，请重新导出。」;node 不是对象 →「配对文件缺少出口信息。」\n  d. 地址:四段十进制、每段 0~255、除单个 0 以外不许前导零(C# 的 IPAddress 往返比对就是这个效果)。\n  e. 正则一律整串匹配(C# 的 \\A…\\z),不许用部分匹配。\n  f. 未知键忽略;displayName 取 device_name,没有取 exported_at,都没有取「未注明导出时间」(只认非空白字符串)。\n  g. 提示语里不得出现任何凭据原文(密码、混淆密码、设备标识)。\n\n四、连接配置渲染(包 com.yuanc.client.core.render)\n\nAndroidConfigRenderer.kt:object AndroidConfigRenderer { fun render(node: NodeInfo): JsonObject }(kotlinx.serialization.json.JsonObject)。口径正本是节点 node/exitnode/proxy/subscription.py 的 render_android_subscription,也就是电脑版 winclient/WinClient.Core/Pairing/LocalConfigRenderer.cs 的输出在 tun 入站末尾加 \"platform\": {\"http_proxy\": {\"enabled\": false}}。键的先后顺序与节点黄金样本一致;备用出站 password 之后、tls 之前,混淆密码非空才写 obfs;证书列表为空不写 certificate;hy2_server_name 用节点值。\n\n五、测试(android/core/src/test/kotlin/ 下,JUnit 5)\n\n5.1 把 winclient/WinClient.Tests/PairingTests.cs 与 PairingCertificateTests.cs 的用例逐条移植(Theory 的每组数据各算一条,用 @ParameterizedTest),只跳过三条电脑专属的:PairingStoreKeepsWholeDocumentEncryptedAndClears、PairingTakesPriorityOverServerAndClearRestoresFallbackOrUnconfigured、AuthNodeDeserializationUsesSameBackupTlsAsPairing。C# 只断言「消息含中文」的地方,Kotlin 一律断言完整提示语。合计用例不少于 80 条。\n5.2 黄金样本:读 <yc.repoRoot>/node/tests/golden/proxy/inputs.json,按 LocalConfigurationEqualsNodeGoldenFileAndTransportOnlyAddsInterfaceName 的映射拼出 NodeInfo,render 的结果与 <yc.repoRoot>/node/tests/golden/proxy/client-android.json 去掉 _comment 后比完整 JSON 相等;另断言 render 结果里不含 reality 私钥、所有出站类型只有 vless、hysteria2、urltest。黄金样本文件只读,不许复制进 android/。\n\n六、检查流程\n\n6.1 新建 .github/workflows/android.yml,流程名「安卓检查」:push 到 main 与 pull_request 都只在改动涉及 android/**、node/exitnode/proxy/**、node/tests/golden/proxy/**、.github/workflows/android.yml 时跑(两处 paths 写成一样);runs-on: ${{ vars.CI_RUNS_ON || 'ubuntu-latest' }};timeout-minutes: 30;步骤:actions/checkout@v4;vars.CI_RUNS_ON 为空时用 actions/setup-java@v4(temurin 17);runner.os 为 Windows 时跑 android\\gradlew.bat --project-dir android --no-daemon --console=plain :core:test,否则跑 ./android/gradlew --project-dir android --no-daemon --console=plain :core:test;失败时用 actions/upload-artifact@v4 上传 android/core/build/reports/tests(continue-on-error: true,保留 7 天)。文件头注释写一句「跑在哪和 ci.yml 一样由仓库变量 CI_RUNS_ON 定」。\n6.2 .github/workflows/winclient-package.yml 的 push 与 pull_request 两处 paths-ignore 各加 'android/**' 与 'scripts/android/**',其余一字不改。\n6.3 docs/开工须知.md §5.1 在「出包检查」那条之后加一条:「- 安卓检查(`.github/workflows/android.yml`,流程名「安卓检查」,2026-12-03 起):只在改 `android/**`、节点代理渲染与黄金样本、本流程文件时跑;现在跑 `core` 单测(纯 JVM,不用安卓 SDK),App 模块与内核库由后续安卓卡加进来。读结论时按提交号把各流程的结果都核到。」\n",
+  "background": "项目:澳洲出口节点与客户端(外包)。本单是安卓客户端第一张施工单,只建纯 JVM 的 core 模块,不需要安卓 SDK。\n\n开工先读(全文):\n- docs/design/2026-12-03-安卓客户端/方案.md(§5)\n- winclient/WinClient.Core/Pairing/PairingFile.cs、LocalConfigRenderer.cs\n- winclient/WinClient.Core/Auth/AuthModels.cs 里的 NodeInfo\n- winclient/WinClient.Tests/PairingTests.cs、PairingCertificateTests.cs(全部用例)\n- node/exitnode/proxy/client_config.py、subscription.py\n- node/tests/golden/proxy/inputs.json、client-android.json\n- .github/workflows/ci.yml、winclient-package.yml(写法照它们)\n\n规矩:\n- 命令单独一条执行,不要用 cd &&、管道、2>&1 或分号。\n- Gradle 构建时从 Google Maven、Maven Central 与 Gradle 官方下载插件和依赖到本机 Gradle 缓存,这是正常构建,不算装依赖;不许往工位里拷依赖、不许改全局 Gradle 设置、不许改包装器。\n- 缺工具(没有 JDK 17、下载不了依赖)就停下交 blocked 并写 forks,不自己装。\n- 不读写任何 secrets/ 目录;测试向量只用黄金样本里的测试值。\n- 需要改施工面以外的文件、或想放宽本契约的任何一条断言,停下交 forks,不自己定。",
+  "baseRef": "origin/main",
+  "nonGoals": [
+    "不建安卓 App 模块,不引入安卓 Gradle 插件",
+    "不做鉴权客户端、状态机、出口核验(后续卡)",
+    "不改电脑版、节点、鉴权服务的任何代码与测试",
+    "不改 Gradle 包装器、不改 ci.yml",
+    "不开依赖校验文件(发行卡再开)"
+  ],
+  "allowedPaths": [
+    "android/settings.gradle.kts",
+    "android/build.gradle.kts",
+    "android/gradle.properties",
+    "android/gradle/libs.versions.toml",
+    "android/core/**",
+    ".github/workflows/android.yml",
+    ".github/workflows/winclient-package.yml",
+    "docs/开工须知.md"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/workflows/ci.yml",
+    ".gitignore",
+    ".gitattributes",
+    "pyproject.toml",
+    "requirements-dev.txt",
+    "android/gradlew",
+    "android/gradlew.bat",
+    "android/gradle/wrapper/**",
+    "android/.gitignore",
+    "android/app/**",
+    "android/third_party/**",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "winclient/**",
+    "docs/design/**",
+    "docs/plans/**",
+    "docs/口径速查表.md"
+  ],
+  "acceptance": [
+    {
+      "id": "CORE-TEST",
+      "kind": "command",
+      "argv": ["cmd", "/c", "android\\gradlew.bat", "--project-dir", "android", "--no-daemon", "--console=plain", ":core:test"],
+      "required": true,
+      "timeoutSec": 2400,
+      "note": "core 单测全绿;首次会下载 Gradle 与依赖,较慢。"
+    },
+    {
+      "id": "RESULTS",
+      "kind": "command",
+      "argv": ["python", "-I", "docs/plans/checks/yc_android_scaffold_1203.py", "results"],
+      "required": true,
+      "timeoutSec": 120,
+      "note": "读上一步的测试结果:用例不少于 80,失败、出错、跳过都是 0。"
+    },
+    {
+      "id": "SHAPE",
+      "kind": "command",
+      "argv": ["python", "-I", "docs/plans/checks/yc_android_scaffold_1203.py", "shape"],
+      "required": true,
+      "timeoutSec": 120
+    },
+    {
+      "id": "NODE-GOLDEN",
+      "kind": "command",
+      "argv": ["python", "-m", "pytest", "-q", "node/tests/test_proxy_client_render.py"],
+      "required": true,
+      "timeoutSec": 600
+    },
+    {
+      "id": "RUFF",
+      "kind": "command",
+      "argv": ["python", "-m", "ruff", "check", "."],
+      "required": true,
+      "timeoutSec": 300
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 10800,
+  "repoRoot": "E:/yuanc",
+  "workbuddyTier": "hard",
+  "steps": [
+    "读 background 列出的文件。",
+    "按第二节搭工程。",
+    "先写第五节测试,再按第三、四节写实现。",
+    "按第六节改检查流程与开工须知。",
+    "CORE-TEST、RESULTS、SHAPE、NODE-GOLDEN、RUFF 全绿后交活;交活说明另写一段给不懂编程的人看的大白话总结。"
+  ]
+}
