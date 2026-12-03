@@ -134,6 +134,9 @@ public static class KillSwitchPlanner
         }
         if (actions.OfType<SetProfileDefault>().Any() || record is not null)
         {
+            // 读配置档之前先查服务:服务没跑时后面的防火墙命令只会报 RPC 错,看不出根因。
+            script.AppendLine("$fwService = try { [string](Get-Service -Name MpsSvc -ErrorAction Stop).Status } catch { 'Missing' }");
+            script.AppendLine("if ($fwService -ne 'Running') { Write-Output ('YUANC-FW-SERVICE=' + $fwService); exit 4 }");
             script.AppendLine("[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($statePath)) | Out-Null");
             script.AppendLine("if (Test-Path -LiteralPath $statePath) { $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json } else {");
             script.AppendLine("  $profiles = @(Get-NetFirewallProfile | Select-Object Name,DefaultOutboundAction,Enabled)");

@@ -38,10 +38,29 @@ public interface IKillSwitch
 public class FirewallIneffectiveException(string message) : InvalidOperationException(message);
 public sealed class WfpUnavailableException(string message) : FirewallIneffectiveException(message);
 public sealed class RouteGuardUnavailableException(string message) : FirewallIneffectiveException(message);
+// 防火墙服务没在运行:继承 FirewallIneffectiveException,已持有保护时自动走「保持隧道并告警」。
+public sealed class FirewallServiceStoppedException(string status)
+    : FirewallIneffectiveException("Windows 防火墙服务没在运行（状态：" + StatusText(status) + "），断网保护用不了。请重启电脑后再连接；还不行，导出诊断发给管理员。")
+{
+    public string Status { get; } = status;
+    public static string StatusText(string status) => status switch
+    {
+        "Stopped" => "已停止",
+        "StopPending" => "正在停止",
+        "StartPending" => "正在启动",
+        "Paused" => "已暂停",
+        "PausePending" => "正在暂停",
+        "ContinuePending" => "正在恢复",
+        "Missing" => "系统里没有这个服务",
+        _ => "不明"
+    };
+}
 
 public sealed class KillSwitchApplier : IKillSwitch
 {
     public const int VerifyFailedExitCode = 3;
+    public const int ServiceStoppedExitCode = 4;
+    public const string ServiceStatusPrefix = "YUANC-FW-SERVICE=";
     public const string WfpConnectRefused = "系统过滤层断网保护未能建立,已拒绝连接。请点击断开后重试,仍失败请联系管理员。";
     public const string WfpRemoveFailed = "系统过滤层断网保护未能撤销,网络可能仍被阻断;请重试断开或联系管理员。";
     public const string WfpPatrolFailed = "系统过滤层过滤器缺失且未能重建,断网保护可能失效,请联系管理员";
@@ -361,6 +380,14 @@ public sealed class KillSwitchApplier : IKillSwitch
         return result.ExitCode;
     }
 
+    // 从脚本输出里取服务状态:最后一条带前缀的行,只认 1 到 32 个英文字母,别的记空串。
+    public static string ReadServiceStatus(string output)
+    {
+        var line = output.Split('\n').Select(item => item.Trim()).LastOrDefault(item => item.StartsWith(ServiceStatusPrefix, StringComparison.Ordinal));
+        var status = line is null ? "" : line[ServiceStatusPrefix.Length..];
+        return status.Length is > 0 and <= 32 && status.All(char.IsAsciiLetter) ? status : "";
+    }
+
     public static ProcessStartInfo CreateStartInfo(string script)
     {
         var start = new ProcessStartInfo
@@ -496,6 +523,9 @@ public sealed class KillSwitchApplier : IKillSwitch
                 throw new TimeoutException(ScriptTimedOut);
             }
             WriteLog(FormatResultLog(phase, result, started));
+            // 退出码 4 = 服务没在运行;摆在核验失败那条前面,两种原因不混。
+            if (result.ExitCode == ServiceStoppedExitCode)
+                throw new FirewallServiceStoppedException(ReadServiceStatus(result.Output));
             if (result.ExitCode == VerifyFailedExitCode && actions.Any(action => action is VerifyRules))
                 throw new FirewallIneffectiveException("系统防火墙未运行、未开启或指定程序的阻断规则未生效,已拒绝连接。请在 Windows 安全中心开启防火墙或联系管理员。");
             if (result.ExitCode == VerifyFailedExitCode)

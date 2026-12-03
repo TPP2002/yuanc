@@ -23,7 +23,7 @@ public static class NetworkStateProbe
         "$kernel = try { @(Get-Process -Name 'sing-box' -ErrorAction SilentlyContinue | ForEach-Object { [ordered]@{ id = [int]$_.Id; started = try { $_.StartTime.ToUniversalTime().ToString('o') } catch { '' }; path = try { [string]$_.Path } catch { '' } } }) } catch { @() }\n" +
         "function Read-Security($class) { try { @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName $class -ErrorAction SilentlyContinue | ForEach-Object { [ordered]@{ kind = $class; name = [string]$_.displayName; state = [string]$_.productState } }) } catch { @() } }\n" +
         "$result = [ordered]@{ loopback_index = $lo; routes_active = @(Read-Routes 'ActiveStore'); routes_persistent = @(Read-Routes 'PersistentStore'); interfaces = @($interfaces); dns = @($dns); kernel_processes = @($kernel); security_products = @(@(Read-Security 'AntiVirusProduct') + @(Read-Security 'FirewallProduct')) }\n" +
-        "ConvertTo-Json -InputObject $result -Depth 5 -Compress";
+        FirewallStateProbe.AsciiJsonFunction + "ConvertTo-AsciiJson $result";
 
     public static async Task<NetworkStateResult> RunAsync(ICommandRunner runner, TimeSpan? timeout = null, CancellationToken token = default)
     {
