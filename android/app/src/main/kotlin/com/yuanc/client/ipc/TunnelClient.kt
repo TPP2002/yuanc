@@ -82,7 +82,13 @@ class TunnelClient(private val context: Context) : ServiceConnection {
 
     private fun died() {
         clear()
-        if (active()) state.value = TunnelSnapshot(state = ConnectionState.Disconnected, message = TunnelTexts.INTERRUPTED)
+        if (!active()) return
+        state.value = TunnelSnapshot(state = ConnectionState.Disconnected, message = TunnelTexts.INTERRUPTED)
+        // 隧道进程意外死掉后,系统有时留下前台服务记录,通知一直写着「已连接」;停掉这条记录,通知随之撤下
+        try {
+            context.stopService(Intent().setComponent(TunnelContract.component(context)))
+        } catch (_: RuntimeException) {
+        }
     }
 
     override fun onServiceDisconnected(name: ComponentName) = clear()
