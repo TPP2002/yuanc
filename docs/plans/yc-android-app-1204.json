@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "taskId": "ANDROID-CONNECT-1203",
+  "slug": "yc-android-app-1204",
+  "title": "安卓 App 编得出安装包:导入配对文件并加密保存",
+  "goal": "一、要做什么\n\n看板 ANDROID-CONNECT-1203(母卡 ANDROID-CLIENT-1203,负责人 2026-12-03「先做安卓」)。设计正本 docs/design/2026-12-03-安卓客户端/方案.md §3~§6、§9、§13。本卡拆两单先后派,这是第一单:\n1. 安卓 App 模块编得出调试安装包,安装包里带三种处理器的连接库;\n2. 手机上能导入配对文件,用安卓密钥库加密保存;\n3. core 里补上隧道进程和下一单要用的纯逻辑:日志脱敏、会话来源、配对保存、出口核验判定、六种连接状态;\n4. 安卓检查流程加上编 App。\n隧道进程、连接与断开、出口核验的网络请求都在下一单,本单 App 源码不碰连接库的任何类。\n\n二、工具链与构建脚本(scripts/android/)\n\n2.1 android/third_party/libbox.lock.json 的 toolchain 里加一项,值一字不改(sha1 与 Google 官方仓库清单一致,sha256 由派单方 2026-12-04 下载算出):\n\"buildTools\": {\"version\": \"35.0.0\", \"url\": \"https://dl.google.com/android/repository/build-tools_r35_windows.zip\", \"size\": 59878107, \"sha256\": \"5753c679a1b90bcf6fbc9945a2ce39dfb9e74f1df0831a1e1866ae5b594326f0\", \"dir\": \"sdk/build-tools/35.0.0\"}\n这个压缩包里只有一个顶层目录 android-15,里面 source.properties 有一行 Pkg.Revision=35.0.0(另有一行以 # 开头的注释行也含这个字样,判定只认不以 # 开头的那行)。\n2.2 toolchain.py:ensure() 在 go、ndk、platform 之后照同样的下载、核对、解压、加锁流程装 buildTools;标记判定照 ndk 的写法认 source.properties 里的 Pkg.Revision 等于 version;Toolchain 数据类加字段 build_tools: Path。\n2.3 build_libbox.py:\n  a. 构建用的环境变量里加 GIT_CONFIG_COUNT=1、GIT_CONFIG_KEY_0=safe.directory、GIT_CONFIG_VALUE_0=<缓存里 sing-box 源码目录,正斜杠写法>,source_dir() 里的 git 调用和 Go 自己调 git 都吃到这份环境。原因:检查机的服务账户(NETWORK SERVICE)读别的账户建的源码目录时,git 报所有者可疑而拒绝。\n  b. 新增 libbox_key(lock, platforms) -> str:对 {\"commit\": singbox.commit, \"variant\": singbox.variant, \"platforms\": platforms, \"go\": toolchain.go.sha256, \"ndk\": toolchain.ndk.sha256, \"platform\": toolchain.platform.sha256, \"gomobile\": toolchain.gomobile} 用 json.dumps(sort_keys=True) 后取 sha256 前 16 位十六进制。\n  c. 每次编成功后:把产物原子地拷一份到 <工具链根>/artifacts/libbox-<key>.aar,并在产物旁写 libbox.key(内容就是 key,无换行)。\n  d. 新增 ensure_aar(lock, tc, jdk, out) -> Path:out 存在且旁边 libbox.key 等于当前 key → 直接用;否则缓存里有 libbox-<key>.aar → 原子拷到 out 并写 libbox.key;都没有才调 build() 现编。build_libbox.py 自己的命令行照旧,总是现编。\n2.4 新建 scripts/android/gradle.py:用法 python scripts/android/gradle.py [--no-libbox] <Gradle 任务与参数...>\n  a. 不是 Windows x86_64 就打印「目前只支持在 Windows x86_64 上编安卓 App」退出 2。\n  b. jdk = build_libbox.find_jdk();lock = toolchain.load_lock();tc = toolchain.ensure(lock);没写 --no-libbox 就 build_libbox.ensure_aar(lock, tc, jdk, <仓库根>/android/third_party/libbox/libbox.aar)。\n  c. 环境:复制 os.environ,删掉 ANDROID_SDK_ROOT、ANDROID_NDK_HOME、ANDROID_NDK_ROOT、NDK,设 ANDROID_HOME=tc.sdk_root、JAVA_HOME=jdk。派单方 2026-12-04 实测:本机全局设了 ANDROID_SDK_ROOT 指向另一份安卓 SDK,不删的话安卓构建插件直接报「几个变量给的 SDK 路径不同」失败。把拼环境写成纯函数 gradle_env(base_env, tc, jdk) 方便测。\n  d. 跑 [\"cmd\", \"/c\", <仓库根>/android/gradlew.bat, \"--project-dir\", <仓库根>/android, \"--no-daemon\", \"--console=plain\", *任务],cwd=仓库根,creationflags=CREATE_NO_WINDOW,返回它的退出码。跑之前打印一行「安卓构建:SDK <路径>,JDK <路径>,连接库 <已就绪|跳过>」。\n  e. ToolchainError、OSError、子进程错误一律打印原因、退出 1,不抛栈。\n2.5 测试(scripts/android/tests/,pytest,只许写 tmp_path):toolchain 装 buildTools 的标记判定(含 # 注释行不算);libbox_key 稳定、改 commit 或 platforms 就变;ensure_aar 三条路(旁边 key 对得上不编不拷、缓存有就拷不编、都没有才编,用 monkeypatch 把 build 换成桩);gradle_env 删掉四个变量并设好 ANDROID_HOME、JAVA_HOME。原有用例照过。\n\n三、Gradle 工程(包装器 8.10.2 不改)\n\n3.1 android/gradle/libs.versions.toml 加(版本写死,派单方 2026-12-04 用这组版本在本机实编过一个最小工程,能编出安装包):agp = \"8.7.3\";kotlinx-coroutines = \"1.9.0\";compose-bom = \"2024.12.01\";activity-compose = \"1.9.3\";androidx-core = \"1.15.0\";库 kotlinx-coroutines-core、kotlinx-coroutines-android、androidx-compose-bom、androidx-compose-ui、androidx-compose-material3、androidx-activity-compose、androidx-core-ktx;插件 android-application(com.android.application,版本 agp)、kotlin-android(org.jetbrains.kotlin.android)、kotlin-compose(org.jetbrains.kotlin.plugin.compose),后两个用 kotlin 版本。原有条目不动。\n3.2 android/build.gradle.kts 加这三个插件的 alias(...) apply false;settings.gradle.kts 加 include(\":app\")。\n3.3 android/gradle.properties:jvmargs 改为 -Xmx3g -Dfile.encoding=UTF-8;加 android.useAndroidX=true、kotlin.compiler.execution.strategy=in-process(不留常驻的编译进程,免得占住工位文件)。\n3.4 android/core/build.gradle.kts 加 implementation(kotlinx-coroutines-core),其余不动。\n3.5 android/app/build.gradle.kts:插件 android-application、kotlin-android、kotlin-compose;android { namespace = \"com.yuanc.client\";compileSdk = 35;buildToolsVersion = \"35.0.0\";defaultConfig { applicationId = \"com.yuanc.client\";minSdk = 30;targetSdk = 35;versionCode = 1;versionName = \"0.1.0\";ndk { abiFilters += listOf(\"arm64-v8a\", \"armeabi-v7a\", \"x86_64\") } };buildFeatures { compose = true;aidl = true;buildConfig = true };compileOptions 用 Java 17;lint { abortOnError = true;checkReleaseBuilds = false } };kotlin { jvmToolchain(17) };依赖 implementation(project(\":core\"))、implementation(files(\"../third_party/libbox/libbox.aar\"))、compose-bom(platform)、compose ui、material3、activity-compose、core-ktx、kotlinx-coroutines-android。不开混淆,不配发行签名。\n\n四、core 新增(包 com.yuanc.client.core,纯 Kotlin,不许 import android.*)\n\n4.1 net/Ipv4.kt:object Ipv4 { fun isCanonical(value: String): Boolean }:四段十进制、每段 0~255、除单个 0 以外不许前导零,整串匹配。把 PairingFile 现有的地址判定改成调它,PairingFile 的行为和提示语一个字不变,原有 85 条用例照过。\n4.2 logging/RedactingLog.kt:fun interface LogSink { fun write(message: String) };object NullLogSink : LogSink;class RedactingLog(destination: LogSink) : LogSink,照 winclient/WinClient.Core/Logging/ILog.cs 移植:registerSecret(value: String?) 空串与 null 不登记;write 时按长度从长到短把登记过的值换成「[已隐藏]」,再把 (?i)Bearer\\s+[^\\s\",;}]+ 换成「Bearer [已隐藏]」,再把 (?i)(\"?(?:refresh_token|session_token|token|password|hy2_password|uuid|private_key|authorization)\"?\\s*[:=]\\s*)(?:\"[^\"]*\"|[^\\s,;}]+) 换成「$1[已隐藏]」;整段加锁。C# 那份的正则超时不移植(这两条式子没有嵌套量词)。\n4.3 pairing/PairingFile.kt 加 fun registerSecrets(log: RedactingLog):登记 uuid、hy2Password,hy2ObfsPassword 非空才登记(照 PairingFile.cs RegisterSecrets)。\n4.4 pairing/PairingText.kt:object PairingText { const val MAX_BYTES = 65536;fun decode(bytes: ByteArray): String }:超过 65536 字节,或不是合法 UTF-8(用 CharsetDecoder 遇错报错,不许替换成问号),抛 PairingFormatException(\"配对文件格式不正确或缺少必填字段，请重新导出。\");开头的 UTF-8 BOM 去掉。\n4.5 session/AuthModels.kt:enum class AuthResult { Ok, InvalidToken, Disabled, Expired, DeviceLimit, Revoked, RateLimited, InviteNotFound, Network, InvalidParameters, UnexpectedResponse };class AuthResponse<out T>(val result: AuthResult, val value: T? = null, val statusCode: Int? = null);data class SessionResponse(val sessionToken: String, val sessionExpiresAt: java.time.Instant, val accountExpiresAt: java.time.Instant, val node: NodeInfo)。\n4.6 session/SessionSource.kt:interface SessionSource { val mode: String;suspend fun getSession(): AuthResponse<SessionResponse> }。\n4.7 session/PairingSessionSource.kt:class PairingSessionSource(pairing: PairingFile, log: RedactingLog? = null) : SessionSource,照 winclient/WinClient.Core/Client/ISessionSource.cs:构造时 pairing.registerSecrets(log ?: RedactingLog(NullLogSink));mode = \"自用模式\";getSession() 先 currentCoroutineContext().ensureActive(),再返回 AuthResponse(Ok, SessionResponse(\"\", Instant.MAX, Instant.MAX, pairing.node)),node 与 pairing.node 是同一个对象。\n4.8 storage/BytesCipher.kt:interface BytesCipher { fun encrypt(plain: ByteArray): ByteArray;fun decrypt(sealed: ByteArray): ByteArray }。\n4.9 storage/PairingStore.kt:class StoredPairingUnreadableException(cause: Throwable?) : Exception(\"保存的配对文件读不出来，请重新导入。\", cause);class PairingStore(directory: java.io.File, cipher: BytesCipher):\n  - val file 是 directory/pairing.bin;val exists: Boolean。\n  - save(pairing):建目录;把 rawJson 的 UTF-8 字节加密写进 directory/pairing.bin.tmp,flush 后 FileDescriptor.sync(),再 Files.move(临时, 正式, REPLACE_EXISTING, ATOMIC_MOVE);出错删掉临时文件再抛。界面进程写、隧道进程读,靠原子替换保证读到的是整份。\n  - load(): PairingFile?:没有文件返回 null;读、解密、按 UTF-8 解码、PairingFile.parse 任何一步出错都抛 StoredPairingUnreadableException(原异常)。\n  - clear():删正式文件和临时文件,重复调用不报错。\n  - 同一进程内的 save/load/clear 加锁。\n4.10 exit/ExitTrace.kt:data class ExitProbeResult(val address: String, val country: String?);object ExitTrace { fun parse(body: String): ExitProbeResult? },照 winclient/WinClient.Core/Client/ExitProbe.cs 的 Parse:逐行(\\n 或 \\r\\n);每遇到一行 ip= 就重算地址:Ipv4.isCanonical 通过取原值,否则含冒号且只由十六进制数字、冒号、点组成、能被 InetAddress.getByName 解析成 Inet6Address 的取原值,否则地址置空;每遇到一行 loc= 就重算国家:整串两个大写字母才取,否则置空;最后地址为空返回 null。\n4.11 exit/ExitStatus.kt:enum class ExitStatus(val label: String) { Unchecked(\"未检测\"), Checking(\"核验中\"), Verified(\"与澳洲节点一致\"), Mismatch(\"不一致\"), Unverifiable(\"无法核验\") }。\n4.12 exit/ExitTexts.kt:object ExitTexts { const val PAIRING_UNVERIFIABLE = \"连不到澳洲出口，现在可能上不了网。小主机换过地址的话，在小主机上重新导出配对文件再导入。\";const val MISMATCH = \"出口地址与澳洲节点不一致，连接没有断开，请联系管理员。\" }(设计正本 §9:电脑版「可以点「断开」恢复原来的网络」在开着「屏蔽」的手机上不成立,所以改写)。\n4.13 exit/ExitCheckCycle.kt:出口核验的节奏,照 winclient/WinClient.Core/Client/ClientController.cs 的 CheckExitAsync 与 RecheckInterval(正式包,不含测试包、分应用、环境自检那几支):\n  class ExitCheckCycle(nodeHost: String, unverifiableHint: String),伴生常量 FIRST_DELAY_MS = 3000、RETRY_DELAY_MS = 5000、ATTEMPTS = 5、RECHECK_MS = 300000、UNVERIFIABLE_RECHECK_MS = 60000;只读属性 status(初值 Unchecked)、hint: String?、attempt(下一次探测是本轮第几次)、unverifiableRounds。\n  - start(): Long:status = Checking,attempt = 1,unverifiableRounds = 0,hint = null,返回 FIRST_DELAY_MS。\n  - probeStarting():status = Checking(照电脑版,每次探测开始都显示核验中)。\n  - onResult(result): Long,返回到下一次探测的毫秒数:\n    · result 不为空:unverifiableRounds = 0,attempt = 1;result.address == nodeHost 则 status = Verified、hint = null,否则 status = Mismatch、hint = ExitTexts.MISMATCH;返回 RECHECK_MS。\n    · result 为空且 attempt < ATTEMPTS:attempt 加 1,status 不变,返回 RETRY_DELAY_MS。\n    · result 为空且 attempt == ATTEMPTS:status = Unverifiable,unverifiableRounds 加 1,hint = unverifiableHint,attempt = 1,返回 UNVERIFIABLE_RECHECK_MS。\n  - stop():status = Unchecked,hint = null,attempt = 0,unverifiableRounds = 0。\n  - 没 start() 或 stop() 之后调 onResult、probeStarting 抛 IllegalStateException。\n  纯逻辑,不碰时钟、线程、网络;下一单的隧道进程按返回值排定时。\n4.14 state/ConnectionState.kt:enum class ConnectionState(val label: String) { Disconnected(\"未连接\"), Connecting(\"连接中\"), Connected(\"已连接\"), Reconnecting(\"重连中\"), NeedsLogin(\"需重新登录\"), NeedsManual(\"需人工处理\") }(设计正本 §9 六种,与电脑版同名;状态机与退避在 KILLSWITCH 卡)。\n\n五、core 测试(android/core/src/test/kotlin/,JUnit 5,类名与最少条数由验收脚本按类核)\n\n- logging/RedactingLogTests:≥6 条:登记值被替换;长的先换(一个值包含另一个);空串与 null 不登记;Bearer;password=、\"uuid\":\"…\"、token: 三种带标签写法;没登记也没标签的原样输出。\n- session/PairingSessionSourceTests:≥3 条:移植 winclient/WinClient.Tests/PairingTests.cs 的 LocalSessionHasFixedLifetimeAndRegistersAllThreeSecrets(令牌为空、两个到期都是 Instant.MAX、node 是同一对象、三项凭据写日志后都看不到原文、协程已取消时 getSession 抛 CancellationException);mode 是「自用模式」;混淆密码为空时只登记两项且不抛错。\n- storage/PairingStoreTests:≥6 条,测试里用 javax.crypto 的 AES/GCM 和随机密钥实现 BytesCipher,目录用 JUnit 的 @TempDir:移植 PairingStoreKeepsWholeDocumentEncryptedAndClears 的每个断言(没文件返回 null;存了再读 rawJson 一字不差,device_name 与未知字段都在;落盘字节按 UTF-8 看不含 uuid、hy2_password、混淆密码和 ycpair/3;目录里只剩 pairing.bin 一个文件;文件被写坏时 load 抛 StoredPairingUnreadableException 且消息是「保存的配对文件读不出来，请重新导入。」;clear 两次后 exists 为 false、load 为 null);再存一份会整份替换旧的。\n- pairing/PairingTextTests:≥4 条:正常 UTF-8;去掉 BOM;65537 字节报格式错;非法 UTF-8 报格式错(消息逐字核)。\n- exit/ExitTraceTests:≥6 条:正常 trace 正文;loc 不是两个大写字母时国家为空;没有 ip 行返回 null;ip=1.2.3 返回 null;带前导零的地址返回 null;后一行 ip= 坏掉时结果为 null;IPv6 地址照收。\n- exit/ExitCheckCycleTests:≥8 条,覆盖 4.13 每一支:start 返回 3000 且核验中;一致;不一致带提示;前四次没回应每次 5000 且 attempt 递增;第五次没回应变无法核验、带提示、60000;连着第二轮无法核验 unverifiableRounds 为 2;无法核验之后成功恢复一致、提示清空、回到 300000;stop 之后调 onResult 抛 IllegalStateException。\n- state/ConnectionStateTests:≥1 条,六个状态的顺序与文字逐字核。\ncore 全部用例合计不少于 110 条,失败、出错、跳过都是 0。\n\n六、App 模块(android/app/,包 com.yuanc.client)\n\n6.1 src/main/AndroidManifest.xml:application 写 android:label=\"@string/app_name\"、android:icon=\"@mipmap/ic_launcher\"、android:roundIcon=\"@mipmap/ic_launcher_round\"、android:theme=\"@style/Theme.YuanC\"、android:allowBackup=\"false\"、android:dataExtractionRules=\"@xml/data_extraction_rules\"(云备份与换机迁移都排除 root、file、database、sharedpref、external 五个域);一个导出的 .MainActivity 带 MAIN + LAUNCHER。本单不声明服务、不申请任何权限,不写 android:debuggable。\n6.2 资源:values/strings.xml 只放 <string name=\"app_name\">澳洲出口</string>;values/themes.xml 的 Theme.YuanC 继承 android:Theme.Material.Light.NoActionBar,窗口底色 #fbfbfa;values-night/themes.xml 的 Theme.YuanC 继承 android:Theme.Material.NoActionBar,窗口底色 #0d0d0e;启动图标用自适应图标(mipmap-anydpi/ic_launcher.xml 与 ic_launcher_round.xml),底色 #1a1a19,前景是 108dp 画布安全区内一个白色细线地球(一个圆、一条经线椭圆、一条赤道线,线宽 4dp),同一前景也给 monochrome。正式图标在 UI 卡另做。\n6.3 storage/KeystoreCipher.kt:class KeystoreCipher : BytesCipher:AndroidKeyStore 里别名 yc-pairing-v1 的 AES-256 密钥,没有就建:KeyGenParameterSpec 用途加密加解密、BLOCK_MODE_GCM、ENCRYPTION_PADDING_NONE、setKeySize(256)、setUserAuthenticationRequired(false)、setUnlockedDeviceRequired(false)、setRandomizedEncryptionRequired(true)(设计正本 §5 第 5 条:锁屏时也要能解开配对重连);格式 = 1 字节版本号 1 + 12 字节 IV + 密文连同 GCM 标签,AES/GCM/NoPadding,标签 128 位;版本号或长度不对抛 GeneralSecurityException。密钥按应用身份存,界面进程和隧道进程都能用。\n6.4 pairing/PairingRepository.kt:class PairingRepository(context: Context),内部 PairingStore(File(context.filesDir, \"pairing\"), KeystoreCipher());load() 原样转给 store;importFrom(resolver: ContentResolver, uri: Uri): PairingFile:openInputStream 最多读 65537 字节 → PairingText.decode → PairingFile.parse → store.save,成功返回解析结果。在 IO 线程调用。\n6.5 界面(Jetpack Compose,material3;本单只做最简的一页,四页签和正式视觉在 UI 卡):\n  - ui/Theme.kt:fun YcTheme(content),跟随系统深浅色(isSystemInDarkTheme),配色取 docs/design/2026-10-22-客户端界面/DESIGN.md:浅色 背景 #fbfbfa、卡片 #ffffff、正文 #1a1a19、次要字 #5c5c58、弱字 #6b6b66、主按钮 #1a1a19 配字 #fbfbfa、成功 #2c7a45、提醒 #7d5609、出错 #b3382f;深色 背景 #0d0d0e、卡片 #151516、正文 #e7e7e8、次要字 #9a9a9e、弱字 #8d8d92、主按钮 #e7e7e8 配字 #0d0d0e、成功 #6fbf82、提醒 #d9a441、出错 #e0736a。\n  - ui/UiTexts.kt:object UiTexts 放本页全部文字(见下),界面代码只引用它。\n  - ui/HomeScreen.kt:fun HomeScreen(...):从上到下:页头「澳洲出口」;一张卡,卡头「配对文件」,卡里一行状态 + 一个按钮;卡下一行弱色小字「配对文件等于钥匙。导入后，手机里原来那份可以删掉。」;再下一行出错消息(出错色,没有就不占位)。\n    · 没存过配对:状态「还没有导入」,按钮「导入配对文件」。\n    · 存过且读得出:状态「已导入：<displayName>」;pairing.warning 不为空时下面再一行提醒色的 warning 原文;按钮「重新导入」。\n    · 存过但读不出(StoredPairingUnreadableException):状态「保存的配对文件读不出来，请重新导入。」,按钮「导入配对文件」。\n    · 按钮走系统文件选择器 ActivityResultContracts.OpenDocument(),类型 arrayOf(\"*/*\");选完在 IO 线程调 importFrom。PairingFormatException → 出错消息用异常消息原文;读文件失败(FileNotFoundException、SecurityException、IOException)→「读不到这个文件，请重新选择。」;保存失败(GeneralSecurityException 或保存时的 IOException)→「配对文件没能保存，请重试。」。导入成功不另出消息,卡里的状态变成「已导入：<名>」就是结果。异常原文、文件内容一律不写日志。\n  - MainActivity.kt:ComponentActivity,enableEdgeToEdge(),setContent { YcTheme { HomeScreen(...) } };启动时在 IO 线程 load 一次。\n\n七、检查流程与文档\n\n7.1 .github/workflows/android.yml(流程名「安卓检查」不变):两处 paths 都加 'scripts/android/**';文件头注释改为「跑在哪和 ci.yml 一样由仓库变量 CI_RUNS_ON 定;安卓工具链脚本只支持 Windows x86_64,所以不走自托管时用 windows-latest。」两个作业 runs-on 都是 ${{ vars.CI_RUNS_ON || 'windows-latest' }};vars.CI_RUNS_ON 为空时用 actions/setup-java@v4(temurin 17)和 actions/setup-python@v5(3.12)。\n  - core 作业(timeout-minutes: 40):run: python scripts/android/gradle.py --no-libbox :core:test;失败时上传 android/core/build/reports/tests(continue-on-error: true,保留 7 天)。\n  - app 作业(timeout-minutes: 60):run: python scripts/android/gradle.py :app:lintDebug :app:assembleDebug;失败时上传 android/app/build/reports(continue-on-error: true,保留 7 天)。\n  - 不再直接调 gradlew,删掉原来按 runner.os 分的两步。\n7.2 docs/开工须知-安卓.md 加「## 2. 编 App」:命令 python scripts/android/gradle.py :app:assembleDebug(经调度台写 tb run -- python scripts/android/gradle.py :app:assembleDebug,不写钉机参数);只跑 core 单测加 --no-libbox;脚本自己删掉全局的 ANDROID_SDK_ROOT 并改用工具链缓存里的 SDK;连接库编过一次就缓存在 <工具链根>/artifacts/,同一锁文件再要时直接拷;调试包在 android/app/build/outputs/apk/debug/app-debug.apk。\n7.3 docs/开工须知.md §5.1 安卓检查那一条,把「现在跑 `core` 单测(纯 JVM,不用安卓 SDK),App 模块与内核库由后续安卓卡加进来。」换成「两个作业:`core` 单测;App 规范检查与编调试包(连接库有缓存就直接拷,没有现编)。只在 Windows 检查机上跑。」,这一条别的字不动。\n",
+  "background": "项目:澳洲出口节点与客户端(外包)。安卓客户端第二批施工,这一单把 App 模块编出来并做好导入与保存;下一单(yc-android-tunnel-1204)接隧道进程。\n\n开工先读(全文):\n- docs/design/2026-12-03-安卓客户端/方案.md(§3~§6、§9、§13)\n- docs/开工须知-安卓.md、scripts/android/toolchain.py、build_libbox.py、tests/test_libbox.py、android/third_party/libbox.lock.json\n- android/ 下现有的 Gradle 文件与 core 全部源码和测试\n- winclient/WinClient.Core/Logging/ILog.cs、Client/ISessionSource.cs、Client/ExitProbe.cs、Pairing/PairingFile.cs(RegisterSecrets)、Auth/AuthModels.cs\n- winclient/WinClient.Core/Client/ClientController.cs 第 900~1020 行(出口核验节奏)\n- winclient/WinClient.Tests/PairingTests.cs 里 LocalSessionHasFixedLifetimeAndRegistersAllThreeSecrets 与 PairingStoreKeepsWholeDocumentEncryptedAndClears 两条\n- docs/design/2026-10-22-客户端界面/DESIGN.md 配色那一段\n- .github/workflows/android.yml\n\n已经实测过的事实(别再自己探):\n- 构建工具 35.0.0 已经解压在派单方本机的 C:\\yc-tc\\sdk\\build-tools\\35.0.0;副机没有,toolchain.ensure 会按锁文件下载。\n- AGP 8.7.3 + Kotlin 2.1.0 + compose 编译插件 2.1.0 + compose-bom 2024.12.01 + activity-compose 1.9.3 + kotlinx-coroutines 1.9.0,用工具链缓存里解压出来的 SDK(只有 platforms/android-35 与 build-tools/35.0.0,没有 platform-tools)在本机编出过 minSdk 30、带 aidl 与 compose 的调试包,没有自动下载 SDK 组件。\n- 本机全局环境变量 ANDROID_SDK_ROOT 指向另一份 SDK,必须在 gradle.py 里删掉。\n- 连接库 libbox.aar 不入库,新工位里没有;gradle.py 会从 <工具链根>/artifacts/ 拷,或现编(约 150 秒)。工人不要自己去编,也不要往工位里拷。\n- android 下的 build 目录、.gradle 目录被根 .gitignore 与 android/.gitignore 忽略。\n\n规矩:\n- 命令单独一条执行,不要用 cd &&、管道、2>&1 或分号。\n- 工位沙箱没有外网:Gradle 依赖下载、编连接库、跑单测都交给派单器的自测命令,不在沙箱里直接跑 gradlew、gradle.py、pytest。\n- 不装依赖、不改全局 Gradle 设置、不改包装器、不往工位拷依赖;缺工具或缺依赖就停下交 blocked 并写 forks。\n- 测试只许写 tmp_path / @TempDir,不许往仓库目录写文件。\n- Windows 子进程一律 creationflags=CREATE_NO_WINDOW。\n- 不读写任何 secrets/ 目录;测试向量只用黄金样本和测试里现造的假值。\n- 面向用户的字逐字照抄契约,不自己改写、不加字。\n- 安卓规范检查(lintDebug)报的错误要真修;只有报在第三方依赖里、改我们自己的代码修不掉的,才停下交 forks。\n- 需要改施工面以外的文件、或想放宽本契约的任何一条断言,停下交 forks,不自己定。",
+  "baseRef": "origin/main",
+  "nonGoals": [
+    "不写隧道进程、VpnService、连接库平台接口,不调连接库的任何类(下一单)",
+    "不做连接、断开、出口核验的网络请求(下一单);本单只做核验节奏的纯逻辑",
+    "不做邀请码、扫码、分应用、断网保护引导、自更新、诊断导出(各有专卡)",
+    "不做四页签和正式视觉(UI 卡),不配发行签名、不开依赖校验文件(发行卡)",
+    "不改电脑版、节点、鉴权服务的任何代码与测试",
+    "不改 Gradle 包装器、不改 ci.yml 与 winclient-package.yml"
+  ],
+  "allowedPaths": [
+    "android/settings.gradle.kts",
+    "android/build.gradle.kts",
+    "android/gradle.properties",
+    "android/gradle/libs.versions.toml",
+    "android/core/**",
+    "android/app/**",
+    "android/third_party/libbox.lock.json",
+    "scripts/android/**",
+    ".github/workflows/android.yml",
+    "docs/开工须知-安卓.md",
+    "docs/开工须知.md"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/workflows/ci.yml",
+    ".github/workflows/winclient-package.yml",
+    ".gitignore",
+    ".gitattributes",
+    "pyproject.toml",
+    "requirements-dev.txt",
+    "android/gradlew",
+    "android/gradlew.bat",
+    "android/gradle/wrapper/**",
+    "android/.gitignore",
+    "authserver/**",
+    "node/**",
+    "winclient/**",
+    "docs/design/**",
+    "docs/plans/**",
+    "docs/口径速查表.md",
+    "docs/授权页.md"
+  ],
+  "acceptance": [
+    {
+      "id": "SHAPE",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-I",
+        "docs/plans/checks/yc_android_app_1204.py",
+        "shape"
+      ],
+      "required": true,
+      "timeoutSec": 120
+    },
+    {
+      "id": "SCRIPTS",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "scripts/android/tests"
+      ],
+      "required": true,
+      "timeoutSec": 600
+    },
+    {
+      "id": "CORE",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-I",
+        "docs/plans/checks/yc_android_app_1204.py",
+        "core"
+      ],
+      "required": true,
+      "timeoutSec": 2400,
+      "note": "经 gradle.py --no-libbox 跑 core 单测并判结果:合计不少于 110 条,新测试类各自不少于规定条数,失败、出错、跳过都是 0。首次会下载 Gradle 依赖。"
+    },
+    {
+      "id": "APP",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-I",
+        "docs/plans/checks/yc_android_app_1204.py",
+        "app"
+      ],
+      "required": true,
+      "timeoutSec": 3600,
+      "note": "经 gradle.py 跑 :app:lintDebug :app:assembleDebug,再核调试包(三种处理器的连接库、classes.dex)和合并后的清单(应用编号、minSdk 30、targetSdk 35、allowBackup=false、启动入口)。连接库没缓存时现编约 150 秒;首次下载安卓构建插件较慢。"
+    },
+    {
+      "id": "RUFF",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-m",
+        "ruff",
+        "check",
+        "."
+      ],
+      "required": true,
+      "timeoutSec": 300
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 10800,
+  "repoRoot": "E:/yuanc",
+  "workbuddyTier": "hard",
+  "steps": [
+    "读 background 列出的文件。",
+    "按第二节改工具链与构建脚本,补 scripts/android/tests 的用例。",
+    "按第三节改 Gradle 工程。",
+    "先写第五节测试,再按第四节写 core。",
+    "按第六节写 App 模块。",
+    "按第七节改检查流程与两份开工须知。",
+    "SHAPE、SCRIPTS、CORE、APP、RUFF 全绿后交活;交活说明另写一段给不懂编程的人看的大白话总结。"
+  ]
+}
