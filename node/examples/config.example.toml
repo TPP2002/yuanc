@@ -10,6 +10,8 @@ log_level = "INFO"
 time_zone = "Australia/Sydney"
 # 节点所在国家的两位大写国家码，用于客户端自检；留空则客户端用自己的本机配置。
 country = "AU"
+# 节点发数据用 BBR 算法:中国到澳洲线路长、晚高峰丢包时比系统默认的 cubic 快得多;设为 false 则安装时不改这项系统设置
+tcp_bbr = true
 
 [network]
 iface = "auto"

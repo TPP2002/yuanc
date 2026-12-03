@@ -91,6 +91,8 @@ BASE = TEXT.split("\n[console]\n")[0]
 def fake(*, pairing=False):
     runner = FakeRunner(files={
         CONFIG: BASE, "/usr/bin/sing-box": "测试内核",
+        # exitnode.tcptune.AVAILABLE：内核支持的拥塞算法清单。
+        "/proc/sys/net/ipv4/tcp_available_congestion_control": "reno cubic bbr\n",
         (Path(__file__).parents[1] / "exitnode" / "__init__.py").as_posix():
             '__version__ = "0.1.0"\n',
         "/var/lib/exitnode/secrets/hy2.crt": "测试证书",
@@ -106,6 +108,9 @@ def fake(*, pairing=False):
              "addr_info": [{"family": "inet", "scope": "global", "local": "192.0.2.2"}]}])),
         ("systemctl",): CompletedResult(),
         ("useradd",): CompletedResult(),
+        # exitnode.tcptune 安装 BBR 时调用的两条系统命令。
+        ("modprobe",): CompletedResult(),
+        ("sysctl",): CompletedResult(),
         ("nft", "-j"): CompletedResult(out='{"nftables":[]}'),
         ("nft", "-f"): CompletedResult(),
         ("/usr/bin/sing-box", "check"): CompletedResult(),
