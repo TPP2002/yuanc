@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-ROUTING-BYPASS-1203",
+  "slug": "yc-leak-owner-local-1203",
+  "title": "泄漏检测按本机地址区分连接归属,隧道一侧与物理一侧同号端口不再认混",
+  "goal": "一、要解决什么\n\n看板 WINCLIENT-ROUTING-BYPASS-1203(负责人 2026-12-03「加，你来做」,指定程序直连模式)。国内电脑真机测 0.1.10:指定程序直连模式下点「开始检测」,名单程序 probe.exe 经连接内核直连 149.112.112.112:443。报告里连接内核的 1854 个包已正确标为按设计直连,但另有 22 个发往同一个 149.112.112.112:443 的包被归到 probe.exe、标「[其他程序]」,结论误报「发现可疑流量」。\n\n真机核实过 probe.exe 自己不可能从物理网卡发包:过滤层只放行连接内核;60 秒每 30 毫秒采一次连接表,probe.exe 的连接全部在隧道地址 172.19.0.x 一侧,从物理地址连出 0 次。\n\n根因:ConnectionOwnerSampler 的 TCP 归属表按(本机端口, 对端地址, 对端端口)记,不含本机地址。指定程序直连模式下同一个目标会同时出现两条连接:名单程序在隧道一侧(172.19.0.x:端口A → 目标),连接内核在物理一侧(物理地址:端口B → 目标)。端口号 A 与 B 偶尔相同时,两条连接落在同一个键上,后采到的覆盖先采到的,物理网卡上内核的包就被归到名单程序。\n\n二、怎么改(只改 ConnectionOwnerSampler 的 TCP 部分)\n\n2.1 tcpOwners 的键改为(本机地址, 本机端口, 对端地址, 对端端口);Sample 写入时用 entry.Local、entry.LocalPort、entry.Remote、entry.RemotePort。\n2.2 Owner 查 TCP 时:本机发出的包按 (packet.Source, packet.SourcePort, packet.Destination, packet.DestinationPort) 查;查不到再按发往本机 (packet.Destination, packet.DestinationPort, packet.Source, packet.SourcePort) 查。地址按 IPAddress 相等比较。\n2.3 UDP 部分不改(UDP 连接表没有对端,维持按本机端口查)。类注释补一句「TCP 按本机地址和端口区分,隧道一侧与物理网卡一侧的同号端口不会混」。\n\n三、测试(新测试名以 BypassLeakOwner 开头,放进 winclient/WinClient.Tests/BypassTests.cs 末尾,原有测试一条不改)\n\n3.1 BypassLeakOwnerIgnoresTunnelSide:连接表只有一条 (Local=172.19.0.1, LocalPort=50000, Remote=149.112.112.112, RemotePort=443, 进程 C:\\t\\probe.exe);Sample 一次后,本机 192.168.1.5:50000 发往 149.112.112.112:443 的 TCP 包 Owner 为 null。\n3.2 BypassLeakOwnerPrefersMatchingLocal(Theory,两条连接在表里的先后顺序各跑一次):表里同时有上面那条隧道一侧的 probe.exe,和 (192.168.1.5, 50000, 149.112.112.112, 443, C:\\PD\\YuanC\\bin\\1.14.7\\sing-box.exe);发出的包 Owner 是 sing-box.exe;149.112.112.112:443 发往 192.168.1.5:50000 的包 Owner 也是 sing-box.exe。另做一次「分两次采样、先采到内核那条、后采到 probe 那条」,结果相同。\n3.3 BypassLeakOwnerEndToEnd:参照现有 BypassLeakCapturePassesKernelRoot 的替身写法跑一次 LeakCapture,连接表含 3.2 的两条,抓包里只有 192.168.1.5:50000 → 149.112.112.112:443 一个 TCP 包;options BypassMode=true、KernelRoot 为临时目录下 bin、内核路径放在 bin\\1.14.7\\sing-box.exe(替换 3.2 里的路径);断言 ExitCode 为 0、唯一一条可疑流的进程是内核、Listed 为 false。\n3.4 先在旧代码上跑 3.1、3.2、3.3,确认至少 3.1 与 3.3 失败,再改代码。\n\n四、文字\n\n界面、报告里的现有文字一个不改。\n",
+  "background": "项目:Windows 客户端(.NET 9、C# 13)。winclient/WinClient.Core 是纯逻辑,测试 WinClient.Tests 只引用 Core。\n\n开工先读(全文):\n- winclient/WinClient.Core/Diagnostics/ConnectionOwnerSampler.cs\n- winclient/WinClient.Core/Diagnostics/LeakCapture.cs、LeakClassifier.cs(看 Owner 怎么被用)\n- winclient/WinClient.Core/Network/ConnectionReaper.cs 里的 TcpEntry、ITcpTable、UdpEntry、IUdpTable\n- winclient/WinClient.Tests/BypassTests.cs(BypassLeakCapturePassesKernelRoot 与它用的替身类)\n- winclient/WinClient.Tests/LeakCaptureTests.cs(现有连接表替身与 PcapBuilder 用法)\n\n命令单独一条执行,不要用 cd &&、管道或 2>&1。",
+  "baseRef": "origin/main",
+  "autoLand": false,
+  "nonGoals": [
+    "不改 UDP 归属",
+    "不改连接、断网保护、内核配置",
+    "不改界面与报告里的任何现有文字",
+    "不打发布包,不改版本号"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Diagnostics/ConnectionOwnerSampler.cs",
+    "winclient/WinClient.Tests/BypassTests.cs"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/**",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.UiTests/**",
+    "winclient/WinClient.App/**",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-OWNER",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~BypassLeakOwner"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "第三节 3.1~3.3 的新测试全绿且真跑到(输出里通过数不少于 4)。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 7200,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先写第三节测试,确认 3.1、3.3 在旧代码上失败。",
+    "按第二节改代码。",
+    "BUILD、T-OWNER、TEST 全绿后交活。"
+  ]
+}
