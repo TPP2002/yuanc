@@ -23,6 +23,7 @@ public interface IKillSwitch
     Task<PatrolReport> PatrolAsync(IReadOnlyList<string> expectedRules) => Task.FromResult(PatrolReport.Empty);
     bool HasPendingState { get; }
     string? LastRemoveWarning => null;
+    string? FilterOnlyStatus => null;
     Task ApplyAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, AuthEndpoint? auth = null);
     Task UpdateNodeAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port);
     Task RemoveAsync();
@@ -61,6 +62,9 @@ public sealed class KillSwitchApplier : IKillSwitch
     public const int VerifyFailedExitCode = 3;
     public const int ServiceStoppedExitCode = 4;
     public const string ServiceStatusPrefix = "YUANC-FW-SERVICE=";
+    public const string ServiceBackMarker = "YuanC-FW-Service";
+    public const string RestoreDeferredWarning = "Windows 防火墙服务没在运行，系统防火墙里本软件改过的设置暂时还原不了，服务恢复后自动还原；上不了网就重启电脑。";
+    public const string ServiceStatusScript = "$ErrorActionPreference = 'Stop'\n" + KillSwitchPlanner.ServiceCheck + "Write-Output ('YUANC-FW-SERVICE=' + $fwService)\nexit 0\n";
     public const string WfpConnectRefused = "系统过滤层断网保护未能建立,已拒绝连接。请点击断开后重试,仍失败请联系管理员。";
     public const string WfpRemoveFailed = "系统过滤层断网保护未能撤销,网络可能仍被阻断;请重试断开或联系管理员。";
     public const string WfpPatrolFailed = "系统过滤层过滤器缺失且未能重建,断网保护可能失效,请联系管理员";
@@ -71,6 +75,8 @@ public sealed class KillSwitchApplier : IKillSwitch
     public const string NoRecordRemoveWarning = "断网保护的恢复记录不见了，系统防火墙的默认出站已按 Windows 默认改回「允许」；原来设成「阻止」的，请到 Windows 安全中心改回。";
     public const string WfpAuthRefreshFailed = "系统过滤层里登录服务器的放行没能换成当前程序。";
     internal TimeSpan ScriptTimeout { get; init; } = TimeSpan.FromSeconds(180);
+    internal Func<Task> RestoreRetryDelay { get; init; } = () => Task.Delay(TimeSpan.FromSeconds(60));
+    private Task? restoreRetry;
     private readonly ICommandRunner runner;
     private readonly Action<string>? log;
     private readonly IWfpEngine? wfp;
@@ -87,14 +93,31 @@ public sealed class KillSwitchApplier : IKillSwitch
     private bool kernelDirect;
     private readonly SemaphoreSlim gate = new(1, 1);
     public string StatePath { get; }
-    public bool HasPendingState => File.Exists(StatePath);
+    public bool HasPendingState => File.Exists(StatePath) || File.Exists(FilterOnlyPath);
+    public string FilterOnlyPath { get; }
+    public bool RestoreDeferred { get; private set; }
+    private bool FilterGateAvailable => wfp is not null && !File.Exists(wfpOffPath);
+    public string? FilterOnlyStatus
+    {
+    get
+    {
+    try
+    {
+    if (!File.Exists(FilterOnlyPath)) return null;
+    using var json = JsonDocument.Parse(File.ReadAllText(FilterOnlyPath));
+    return json.RootElement.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String ? status.GetString() : "";
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+    { return ""; }
+    }
+    }
     public string? PendingMode
     {
         get
         {
             try
             {
-                using var json = JsonDocument.Parse(File.ReadAllText(StatePath));
+                using var json = JsonDocument.Parse(File.ReadAllText(File.Exists(StatePath) ? StatePath : FilterOnlyPath));
                 return json.RootElement.TryGetProperty("mode", out var mode) ? mode.GetString() : "global";
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
@@ -113,6 +136,7 @@ public sealed class KillSwitchApplier : IKillSwitch
         routeOffPath = Path.Combine(runDirectory, "route-off");
         wfpOffPath = Path.Combine(runDirectory, "wfp-off");
         StatePath = Path.Combine(runDirectory, "killswitch-state.json");
+        FilterOnlyPath = Path.Combine(runDirectory, "killswitch-filter-only.json");
         AuditPath = Path.Combine(runDirectory, "firewall-audit.json");
     }
 
@@ -185,7 +209,7 @@ public sealed class KillSwitchApplier : IKillSwitch
         await gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            var record = KillSwitchRecord.Read(StatePath);
+            var record = KillSwitchRecord.Read(StatePath) ?? KillSwitchRecord.Read(FilterOnlyPath);
             if (record is null || record.Mode is not ("global" or "bypass") || record.Has((AddRule)actions[0])) return false;
             var wfpFailed = false;
             if (wfp is not null && !File.Exists(wfpOffPath) && record.Node() is { } node)
@@ -204,7 +228,12 @@ public sealed class KillSwitchApplier : IKillSwitch
                 }
                 catch (WfpException) { WriteLog("过滤层换登录放行：失败"); wfpFailed = true; }
             }
-            await RunActionsAsync(actions, "换登录放行").ConfigureAwait(false);
+            if (File.Exists(StatePath))
+            {
+            try { await RunActionsAsync(actions, "换登录放行").ConfigureAwait(false); }
+            catch (FirewallServiceStoppedException stopped) when (!wfpFailed && FilterGateAvailable) { WriteFilterOnly([], stopped.Status); }
+            }
+            else if (!wfpFailed) WriteFilterOnly(actions, FilterOnlyStatus ?? "");
             if (wfpFailed) throw new WfpUnavailableException(WfpAuthRefreshFailed);
             return true;
         }
@@ -269,7 +298,9 @@ public sealed class KillSwitchApplier : IKillSwitch
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(ScriptTimeout);
             var started = Stopwatch.GetTimestamp();
-            var script = KillSwitchPlanner.ToPowerShellScript([new Patrol(expectedRules.ToArray(), EnforceDefaultBlock: enforceDefaultBlock)], StatePath, AuditPath);
+            var filterOnly = File.Exists(FilterOnlyPath);
+            var filterOnlyWithoutRecord = filterOnly && !File.Exists(StatePath);
+            var script = filterOnlyWithoutRecord ? ServiceStatusScript : KillSwitchPlanner.ToPowerShellScript([new Patrol(expectedRules.ToArray(), EnforceDefaultBlock: enforceDefaultBlock)], StatePath, AuditPath);
             CommandResult result;
             try { result = await runner.RunAsync(CreateStartInfo(script), timeout.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested)
@@ -279,11 +310,14 @@ public sealed class KillSwitchApplier : IKillSwitch
                 throw new TimeoutException(ScriptTimedOut);
             }
             // 巡检每 60 秒一次，正常且很快结束的运行不写记录。
-            if (result.ExitCode != 0 || ElapsedMilliseconds(started) >= 30000) WriteLog(FormatResultLog("巡检", result, started));
+            var stoppedStatus = result.ExitCode == ServiceStoppedExitCode ? ReadServiceStatus(result.Output) : null;
+            if ((result.ExitCode != 0 && stoppedStatus is null) || ElapsedMilliseconds(started) >= 30000) WriteLog(FormatResultLog("巡检", result, started));
             if (result.ExitCode == VerifyFailedExitCode)
                 throw new FirewallIneffectiveException("系统防火墙已被关闭或被策略覆盖，断网保护无法生效，已拒绝连接。请点击断开，在 Windows 安全中心开启防火墙（或联系管理员解除策略）后重新连接。");
-            if (result.ExitCode != 0) throw new InvalidOperationException("断网保护巡检失败,请联系管理员。");
-            PatrolReport report;
+            if (result.ExitCode != 0 && stoppedStatus is null) throw new InvalidOperationException("断网保护巡检失败,请联系管理员。");
+            PatrolReport report = PatrolReport.Empty;
+            if (stoppedStatus is null && !filterOnlyWithoutRecord)
+            {
             try
             {
                 var line = result.Output.Split('\n').LastOrDefault(value => !string.IsNullOrWhiteSpace(value));
@@ -293,6 +327,7 @@ public sealed class KillSwitchApplier : IKillSwitch
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
             { throw new InvalidOperationException("断网保护巡检失败,请联系管理员。"); }
+            }
             var routeFailed = false;
             var routeRebuilt = false;
             if (routesApplied && routes is not null && !File.Exists(routeOffPath))
@@ -309,6 +344,9 @@ public sealed class KillSwitchApplier : IKillSwitch
             }
             if (wfpFailed) throw new WfpUnavailableException(WfpPatrolFailed);
             if (routeFailed) throw new RouteGuardUnavailableException(RoutePatrolFailed);
+            if (stoppedStatus is not null && !FilterGateAvailable) throw new FirewallServiceStoppedException(stoppedStatus);
+            if (stoppedStatus is not null && stoppedStatus != FilterOnlyStatus) WriteFilterOnly([], stoppedStatus);
+            if (stoppedStatus is null && filterOnly) report = report with { MissingRules = [.. report.MissingRules, ServiceBackMarker] };
             if (wfpRebuilt) report = report with { MissingRules = [.. report.MissingRules, WfpPlanner.MissingMarker] };
             if (routeRebuilt) report = report with { MissingRules = [.. report.MissingRules, RouteGuard.MissingMarker] };
             return report;
@@ -335,6 +373,7 @@ public sealed class KillSwitchApplier : IKillSwitch
             }
             finally { routesRemoved = await RemoveRoutesAsync().ConfigureAwait(false); }
             if (!routesRemoved) throw new InvalidOperationException(RouteRemoveFailed);
+            DeleteFilterOnly();
             return warning;
         }
         finally { gate.Release(); }
@@ -343,12 +382,16 @@ public sealed class KillSwitchApplier : IKillSwitch
     private async Task<string?> RecoverFirewallAsync()
     {
             if (!File.Exists(StatePath)) return LastRecoveryWarning;
-            if (await RunRecoveryStageAsync([new RemoveRulesByPrefix(KillSwitchPlanner.Prefix), new RestoreProfileDefault()], "restore").ConfigureAwait(false) == 0)
+            var restored = await RunRecoveryStageAsync([new RemoveRulesByPrefix(KillSwitchPlanner.Prefix), new RestoreProfileDefault()], "restore").ConfigureAwait(false);
+            if (restored == ServiceStoppedExitCode) return DeferRestore();
+            if (restored == 0)
             {
                 LastRecoveryWarning = null;
                 return null;
             }
-            if (File.Exists(StatePath) && await RunRecoveryStageAsync([new RecoverFallback()], "fallback").ConfigureAwait(false) == 0)
+            var fallback = File.Exists(StatePath) ? await RunRecoveryStageAsync([new RecoverFallback()], "fallback").ConfigureAwait(false) : -1;
+            if (fallback == ServiceStoppedExitCode) return DeferRestore();
+            if (fallback == 0)
             {
                 LastRecoveryWarning = "启动时未能按原记录完整恢复断网保护，已降级恢复网络设置并归档记录；请联系管理员检查恢复记录。";
                 return LastRecoveryWarning;
@@ -462,7 +505,11 @@ public sealed class KillSwitchApplier : IKillSwitch
             var removed = true;
             var routesRemoved = true;
             var output = "";
-            try { output = await RunActionsAsync(actions, phase).ConfigureAwait(false); }
+            string? stoppedStatus = null;
+            var skipScript = !remove && createPolicy is not null && FilterGateAvailable && !actions.Any(action => action is SetProfileDefault or RecordState) && File.Exists(FilterOnlyPath) && !File.Exists(StatePath);
+            if (skipScript) stoppedStatus = FilterOnlyStatus ?? "";
+            try { if (!skipScript) output = await RunActionsAsync(actions, phase).ConfigureAwait(false); }
+            catch (FirewallServiceStoppedException stopped) when (remove || (createPolicy is not null && installed && FilterGateAvailable)) { stoppedStatus = stopped.Status; }
             finally
             {
                 if (remove)
@@ -479,6 +526,13 @@ public sealed class KillSwitchApplier : IKillSwitch
             }
             if (!removed) throw new InvalidOperationException(WfpRemoveFailed);
             if (!routesRemoved) throw new InvalidOperationException(RouteRemoveFailed);
+            if (remove && stoppedStatus is not null && File.Exists(StatePath))
+            {
+            LastRemoveWarning = DeferRestore();
+            await AppendRecoveryLineAsync($"{DateTime.UtcNow:O} remove deferred {stoppedStatus}").ConfigureAwait(false);
+            }
+            else if (remove) RestoreDeferred = false;
+            if (remove) DeleteFilterOnly();
             if (!installed) throw new WfpUnavailableException(WfpConnectRefused);
             if (installRoutes && routes is not null)
             {
@@ -489,12 +543,68 @@ public sealed class KillSwitchApplier : IKillSwitch
                     catch (RouteGuardException) { throw new RouteGuardUnavailableException(RouteConnectRefused); }
                 }
             }
+            if (!remove && createPolicy is not null)
+            {
+            RestoreDeferred = false;
+            if (stoppedStatus is not null) WriteFilterOnly(actions, stoppedStatus);
+            else DeleteFilterOnly();
+            }
             return output;
         }
         finally { gate.Release(); }
     }
 
     // 撤销尽力执行，失败不遮蔽更早的防火墙或过滤层异常。
+    private string DeferRestore()
+    {
+    RestoreDeferred = true;
+    if (restoreRetry is null || restoreRetry.IsCompleted) restoreRetry = RetryRestoreAsync();
+    return RestoreDeferredWarning;
+    }
+    private async Task RetryRestoreAsync()
+    {
+    while (true)
+    {
+    await RestoreRetryDelay().ConfigureAwait(false);
+    await gate.WaitAsync().ConfigureAwait(false);
+    try
+    {
+    if (!RestoreDeferred || !File.Exists(StatePath)) { RestoreDeferred = false; return; }
+    int exit;
+    using (var timeout = new CancellationTokenSource(ScriptTimeout))
+    {
+    try { exit = (await runner.RunAsync(CreateStartInfo(KillSwitchPlanner.ToPowerShellScript([new RemoveRulesByPrefix(KillSwitchPlanner.Prefix), new RestoreProfileDefault()], StatePath, AuditPath)), timeout.Token).ConfigureAwait(false)).ExitCode; }
+    catch (Exception) { exit = -1; }
+    }
+    if (exit == ServiceStoppedExitCode) continue;
+    RestoreDeferred = false;
+    WriteLog("防火墙服务恢复后补做还原：" + (exit == 0 ? "成功" : "失败，恢复记录已保留"));
+    if (exit != 0) await AppendRecoveryLineAsync($"{DateTime.UtcNow:O} deferred restore {exit}").ConfigureAwait(false);
+    return;
+    }
+    finally { gate.Release(); }
+    }
+    }
+    private void WriteFilterOnly(IReadOnlyList<FirewallAction> actions, string status)
+    {
+    try
+    {
+    var fresh = actions.Any(action => action is SetProfileDefault or RecordState);
+    var mode = actions.OfType<RecordState>().FirstOrDefault()?.Mode ?? (fresh ? "global" : PendingMode ?? "global");
+    var added = actions.OfType<AddRule>().Where(rule => rule.Name.StartsWith(KillSwitchPlanner.NodePrefix, StringComparison.Ordinal) || rule.Name == KillSwitchPlanner.Prefix + "Auth").Select(rule => new RecordedRule(rule.Name, rule.Program, rule.RemoteAddress ?? [], rule.Protocol, rule.RemotePort)).ToList();
+    List<RecordedRule> kept = fresh ? [] : (KillSwitchRecord.Read(FilterOnlyPath)?.Rules ?? []).Where(rule => added.All(item => item.Name != rule.Name)).ToList();
+    var temp = FilterOnlyPath + ".tmp";
+    File.WriteAllText(temp, JsonSerializer.Serialize(new { mode, status, at = DateTimeOffset.UtcNow.ToString("O"), rules = kept.Concat(added).ToArray() }));
+    File.Move(temp, FilterOnlyPath, overwrite: true);
+    WriteLog("断网保护只靠过滤层：防火墙服务状态 " + (status.Length > 0 ? status : "不明"));
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { WriteLog("只靠过滤层的记录没写成"); }
+    }
+    private void DeleteFilterOnly()
+    {
+    try { if (File.Exists(FilterOnlyPath)) { File.Delete(FilterOnlyPath); WriteLog("删掉只靠过滤层的记录"); } }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { WriteLog("只靠过滤层的记录没删掉"); }
+    }
     private async Task<bool> RemoveRoutesAsync()
     {
         try

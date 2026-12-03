@@ -28,6 +28,9 @@ public static class KillSwitchPlanner
 {
     public const string Prefix = "YuanC-KS-";
     public const string KernelDirectRule = Prefix + "KernelDirect";
+    public const string ServiceCheck =
+    "$fwService = try { [string](Get-Service -Name MpsSvc -ErrorAction Stop).Status } catch { 'Missing' }\n" +
+    "if ($fwService -ne 'Running') { Write-Output ('YUANC-FW-SERVICE=' + $fwService); exit 4 }\n";
     public const string AppPrefix = Prefix + "App-";
     public static readonly string[] NonTunLocalAddresses = ["0.0.0.0-126.255.255.255", "128.0.0.0-172.19.0.0",
         "172.19.0.2-255.255.255.255", "::2-fdfe:dcba:9876::0", "fdfe:dcba:9876::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"];
@@ -135,8 +138,7 @@ public static class KillSwitchPlanner
         if (actions.OfType<SetProfileDefault>().Any() || record is not null)
         {
             // 读配置档之前先查服务:服务没跑时后面的防火墙命令只会报 RPC 错,看不出根因。
-            script.AppendLine("$fwService = try { [string](Get-Service -Name MpsSvc -ErrorAction Stop).Status } catch { 'Missing' }");
-            script.AppendLine("if ($fwService -ne 'Running') { Write-Output ('YUANC-FW-SERVICE=' + $fwService); exit 4 }");
+            script.Append(ServiceCheck);
             script.AppendLine("[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($statePath)) | Out-Null");
             script.AppendLine("if (Test-Path -LiteralPath $statePath) { $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json } else {");
             script.AppendLine("  $profiles = @(Get-NetFirewallProfile | Select-Object Name,DefaultOutboundAction,Enabled)");
@@ -146,6 +148,7 @@ public static class KillSwitchPlanner
             else
                 script.AppendLine("  $state = [pscustomobject]@{ applied = $false; mode = " + Quote(record.Mode) + "; profiles = @($profiles | ForEach-Object { @{ Name = [string]$_.Name; DefaultOutboundAction = [string]$_.DefaultOutboundAction; Enabled = [string]$_.Enabled } }) }; Write-State $state\n}");
         }
+        if (updateExistingState || actions.OfType<RestoreProfileDefault>().Any()) script.Append(ServiceCheck);
         if (updateExistingState)
             script.AppendLine("if (Test-Path -LiteralPath $statePath) { $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json } else { $state = $null }");
         if (hasAllowRules)
@@ -175,9 +178,11 @@ public static class KillSwitchPlanner
                     AppendVerifyRules(script, verify.Names);
                     break;
                 case Patrol appsPatrol when !appsPatrol.EnforceDefaultBlock:
+                    script.Append(ServiceCheck);
                     AppendAppsPatrol(script, appsPatrol.ExpectedRules);
                     break;
                 case Patrol patrol:
+                    script.Append(ServiceCheck);
                     script.AppendLine("$reenforced=@()");
                     // 管理命令失败先留存，仍检查服务和实际配置，防止把失效误报成普通查询失败。
                     script.AppendLine("$patrolErrors = @(); $newlyDisabled = @(); $state = $null");
@@ -318,6 +323,7 @@ public static class KillSwitchPlanner
                     script.AppendLine("}");
                     break;
                 case RecoverFallback:
+                    script.Append(ServiceCheck);
                     script.AppendLine("$archived = $null; $state = $null");
                     script.AppendLine("$runDirectory = [IO.Path]::GetDirectoryName($statePath)");
                     script.AppendLine("if (Test-Path -LiteralPath $statePath) {");

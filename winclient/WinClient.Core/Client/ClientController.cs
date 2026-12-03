@@ -119,6 +119,10 @@ public sealed class ClientController : IDisposable
     private const string KeepTunnelWarning = "断网保护未能重新套用:系统防火墙已被关闭或被策略覆盖,隧道保持但失去断网兜底;请立即在 Windows 安全中心开启防火墙或联系管理员";
     private const string WfpKeepTunnelWarning = "断网保护未能重新套用:系统过滤层的过滤器未能建立,隧道保持,但缺少这道断网兜底;请联系管理员";
     public const string RouteKeepTunnelWarning = "兜底路由未能建立,隧道保持,但隧道中断时虚拟机与 WSL 的流量可能直连;请联系管理员。";
+    private const string ServiceBackStatus = "Windows 防火墙服务已恢复，断网保护的两道拦截都已套上";
+    private const string RestoreDeferredJournal = "撤销断网保护：防火墙服务没在运行，系统防火墙的设置等服务恢复后自动还原";
+    internal static string FilterOnlyMessage(string status) => "Windows 防火墙服务没在运行（状态：" + FirewallServiceStoppedException.StatusText(status) + "），断网保护暂由系统过滤层单独拦截，服务恢复后自动补上。";
+    internal static string FilterOnlyGuardStatus(string status) => "只靠系统过滤层拦截（Windows 防火墙服务：" + FirewallServiceStoppedException.StatusText(status) + "）";
     private readonly INicGuard? nicGuard;
     private readonly IConnectionReaper? reaper;
     // 地址变化后等 2 秒再收紧:一次换网会连着来好几次通知,合成一次。
@@ -797,6 +801,12 @@ public sealed class ClientController : IDisposable
                             firewallWarning = null;
                             reapWarning = null;
                             firewallApplied = true;
+                            if (firewall.FilterOnlyStatus is { } filterOnly)
+                            {
+                            firewallWarning = FilterOnlyMessage(filterOnly);
+                            guardStatus = FilterOnlyGuardStatus(filterOnly);
+                            WriteJournal("套用断网保护：防火墙服务没在运行，只靠系统过滤层");
+                            }
                         }
                         catch (FirewallIneffectiveException ex) when (held)
                         {
@@ -829,7 +839,7 @@ public sealed class ClientController : IDisposable
                     case EffectKind.RemoveKillSwitch:
                         await firewall.RemoveAsync(); removeWarning = firewall.LastRemoveWarning;
                         if (removeWarning is not null)
-                            WriteJournal("撤销断网保护：没有恢复记录，默认出站已按 Windows 默认改回允许");
+                            WriteJournal(firewall.LastRemoveWarning == KillSwitchApplier.RestoreDeferredWarning ? RestoreDeferredJournal : "撤销断网保护：没有恢复记录，默认出站已按 Windows 默认改回允许");
                         protection = false; protectionVerified = false; firewallWarning = null; reapWarning = null;
                         if (nicGuard is not null) nicRestoreWarning = await nicGuard.RestoreAsync(); // 恢复失败不抛、不阻止状态迁移。
                         break;
@@ -1086,14 +1096,24 @@ public sealed class ClientController : IDisposable
             }
             else if (!report.Clean) guardStatus = $"已重新收紧 {report.Reenforced.Count + report.NewlyDisabled.Count} 条规则";
             else guardStatus = addedNote ?? "正常";
-            if (firewallWarning is not null)
+            if (report.MissingRules.Contains(KillSwitchApplier.ServiceBackMarker) && firewall.FilterOnlyStatus is null) guardStatus = ServiceBackStatus;
+            if (firewall.FilterOnlyStatus is { } filterOnly)
+            {
+            guardStatus = FilterOnlyGuardStatus(filterOnly);
+            if (firewallWarning != FilterOnlyMessage(filterOnly))
+            {
+            firewallWarning = FilterOnlyMessage(filterOnly);
+            if (PatrolMaySpeak) message = firewallWarning;
+            }
+            }
+            else if (firewallWarning is not null)
             {
                 firewallWarning = null;
                 protectionVerified = true;
                 if (PatrolMaySpeak) message = "断网保护已重新生效。";
             }
         }
-        catch (FirewallIneffectiveException ex) when (ex is WfpUnavailableException or RouteGuardUnavailableException)
+        catch (FirewallIneffectiveException ex) when (ex is WfpUnavailableException or RouteGuardUnavailableException or FirewallServiceStoppedException)
         { guardStatus = ex.Message; if (PatrolMaySpeak) message = guardStatus; }
         catch (FirewallIneffectiveException)
         {
@@ -1433,7 +1453,7 @@ public sealed class ClientController : IDisposable
         }
         var removeText = firewall.LastRemoveWarning;
         if (removeText is not null)
-            WriteJournal("撤销断网保护：没有恢复记录，默认出站已按 Windows 默认改回允许");
+            WriteJournal(firewall.LastRemoveWarning == KillSwitchApplier.RestoreDeferredWarning ? RestoreDeferredJournal : "撤销断网保护：没有恢复记录，默认出站已按 Windows 默认改回允许");
         protection = false;
         protectionVerified = false;
         firewallWarning = null;
