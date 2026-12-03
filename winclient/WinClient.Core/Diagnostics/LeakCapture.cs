@@ -16,6 +16,8 @@ public sealed record LeakCheckOptions(int Seconds, string? Node, string OutputDi
     public IReadOnlyList<string>? AppPatterns { get; init; }
     public bool BypassMode { get; init; }
     public string? KernelPath { get; init; }
+    /// <summary>连接内核所在的一层目录(%ProgramData%\YuanC\bin);设置里指定了内核路径时为 null。</summary>
+    public string? KernelRoot { get; init; }
 }
 
 /// <summary>ExitCode:0 未发现可疑流量,1 发现可疑流量,2 无法检测(Verdict 为 null,Reason 给出中文原因)。</summary>
@@ -103,7 +105,8 @@ public sealed class LeakCapture(ICommandRunner runner, ITcpTable tcp, IUdpTable 
             var auth = options.Auth is { } endpoint ? new IPEndPoint(endpoint.Address, endpoint.Port) : null;
             var context = new LeakContext(local, nodes, auth, options.AppsMode, options.Apps)
             {
-                AppPatterns = options.AppPatterns, BypassMode = options.BypassMode, KernelPath = options.KernelPath
+                AppPatterns = options.AppPatterns, BypassMode = options.BypassMode, KernelPath = options.KernelPath,
+                KernelRoot = options.KernelRoot
             };
             var verdict = LeakClassifier.Classify(PcapNgReader.Read(stream, localMacs), context, sampler.Owner);
             return new(LeakClassifier.ExitCode(verdict, options.AppsMode || options.BypassMode), null, verdict);
