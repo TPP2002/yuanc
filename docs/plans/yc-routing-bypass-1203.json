@@ -1,0 +1,129 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-ROUTING-BYPASS-1203",
+  "slug": "yc-routing-bypass-1203",
+  "title": "代理范围新增「指定程序直连」:名单外全部走澳洲,名单内直连,断网保护同全部流量",
+  "goal": "一、要解决什么\n\n看板 WINCLIENT-ROUTING-BYPASS-1203。负责人 2026-12-03 原话「加，你来做」。代理范围现在两种:全部流量、仅指定程序。新增第三种「指定程序直连」:名单里的程序直连本地出口,其余全部从澳洲出口出去;认不出归属的连接也走澳洲出口。断网保护和全部流量模式一样严:防火墙默认阻断、过滤层、回环兜底路由照套,隧道断了整机断网,名单程序也一样。\n\n原理:整机流量照全部流量模式进隧道网卡;连接内核(sing-box)按进程路径把名单程序的连接交给 direct 出站,从物理网卡发出。所以防火墙和过滤层要多放行一条「连接内核发往任意 IPv4」;其余全部不变。\n\n两份名单分开存:原来的名单(仅指定程序模式用,字段 apps)不动;新增直连名单(字段 bypass)。切换模式不互相复制。\n\n二、核心层(WinClient.Core)\n\n2.1 Client/RoutingSettings.cs\n a. enum RoutingMode 加 Bypass。\n b. RoutingPolicy 加 `public IReadOnlyList<string> Bypass { get; init; } = [];`。\n c. Create 加第四个可选参数 `IEnumerable<string>? bypass = null`:\"bypass\" 解析成 RoutingMode.Bypass;bypass 名单的校验、去重(不分大小写)、上限 32 与 apps 完全相同,报错文字相同。未知模式的报错改成「代理范围只能是全部流量、仅指定程序或指定程序直连。」(两处都改)。既有测试 RoutingTests.RejectsInvalidPolicy 只把期望的提示文字换成新文字(岔路答复,2026-12-03)。\n d. Store.Read:`bypass` 字段可缺省,缺省为空。Write:模式字符串 \"bypass\";写出顺序 mode、apps、(children 为假才写)children、(bypass 非空才写)bypass。bypass 为空时写出的字节与现在逐字相同。\n\n2.2 Client/RoutingRenderer.cs\n Render 的 appPatterns 参数含义改成「当前模式名单的匹配式」(仅指定程序模式与指定程序直连模式共用);注释照改。新增 Bypass 分支:\n a. patterns = appPatterns ?? routing.Bypass 各项 PathPattern;去重、按序号序排序;为空抛 InvalidDataException「指定程序直连模式至少要选一个程序。」。\n b. dns.servers 必须全部带 detour 为 \"proxy\",否则抛 InvalidDataException「服务器配置里有不经隧道的域名服务器,无法启用指定程序直连模式。」。缺 dns 段抛「服务器配置缺少 DNS 设置。」。\n c. route.rules 依次:原配置开头连续的 sniff 规则 → 鉴权直连规则(auth 非空才有,AuthDirectRule)→ 原配置其余规则(去掉 outbound 为 \"direct\" 的)→ `{\"process_path_regex\":[PathPattern(serviceProcessPath)],\"outbound\":\"proxy\"}` → `{\"process_path_regex\":patterns,\"outbound\":\"direct\"}`。route.final 设为 \"proxy\"。原配置没有 rules 时按空数组处理。\n d. outbounds 没有 tag 为 direct 的就补一个(沿用现有那段)。dns 段与其他段原样写回(沿用现有写回逻辑,route 与 outbounds 用改过的节点)。\n e. 全部流量和仅指定程序两种模式的输出逐字节不变。\n\n2.3 Firewall/KillSwitchPlanner.cs\n a. 新常量 `public const string KernelDirectRule = Prefix + \"KernelDirect\";`。\n b. ExpectedRuleNames 加可选参数 `bool kernelDirect = false`,为真时在末尾加 KernelDirectRule。\n c. Plan 加可选参数 `bool kernelDirect = false`(放最后)。只在 mode 为 Apply 且 kernelDirect 为真时:动作列表最前面加 `new RecordState(\"bypass\")`;Lan 规则之后、VerifyProfiles 之前加 `new AddRule(KernelDirectRule, \"Outbound\", \"Allow\", Program: programPath)`(不限地址、协议、端口)。kernelDirect 为假时动作列表与现在完全相同。\n d. ToPowerShellScript 对「同时有 RecordState 和 SetProfileDefault」的组合要生成能跑的脚本:恢复记录首次写入时带 mode = 'bypass',其余与全部流量模式脚本相同;若现有拼法在这个组合下有问题就改,并保证全部流量与仅指定程序两种动作列表生成的脚本逐字不变。\n\n2.4 Firewall/WfpPlanner.cs\n PlanGlobal 加可选参数 `bool kernelDirect = false`(放最后)。为真时在 Auth 过滤器之后(没有 Auth 时在 Node-Udp 之后)加 `new(Prefix + \"KernelDirect\", WfpLayer.ConnectV4, WfpAction.Permit, ExactPermitWeight, program)`(只放 IPv4,不限地址端口)。为假时列表逐项不变。\n\n2.5 Firewall/KillSwitchApplier.cs、KillSwitchRecord.cs、DisabledKillSwitch.cs\n a. IKillSwitch 加默认方法 `Task ApplyBypassAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, int realityPort, AuthEndpoint? auth = null) => throw new InvalidOperationException(\"当前断网保护不支持指定程序直连模式。\");`。\n b. KillSwitchApplier 实现它:与 ApplyAsync(带 realityPort 那个)相同,只是 Plan 与 PlanGlobal 都传 kernelDirect: true,phase 写「套用直连名单」。加私有字段记住当前是否直连名单模式:ApplyBypassAsync 置真;ApplyAsync、ApplyAppsAsync、RemoveWfp 置假。UpdateNodeAsync 规划过滤层时把这个字段传给 PlanGlobal 的 kernelDirect。\n c. RefreshAuthAsync:恢复记录 mode 为 \"global\" 或 \"bypass\" 都照现在的 global 处理;重装过滤层时 kernelDirect = (mode == \"bypass\")。\n d. DisabledKillSwitch 实现 ApplyBypassAsync 返回 Task.CompletedTask。\n\n2.6 Network/ConnectionReaper.cs\n ReapPolicy 加 `public bool KernelDirect { get; init; }`。StaleConnectionPlanner:KernelDirect 为真时,进程路径等于 KernelPath 的连接一律不选(不论对端)。为假时行为不变。\n\n2.7 Client/ClientController.cs(含同文件的 ClientSnapshot)\n a. ClientSnapshot 加 `public string[] RoutingBypass { get; init; } = [];`;发布快照时填 routing.Bypass。\n b. ModeName:Apps→\"apps\",Bypass→\"bypass\",其余 \"global\"。\n c. ConnectAsync:Bypass 且名单为空 → message「指定程序直连模式至少要选一个程序,请先添加程序或切回全部流量。」,Journal「连接未开始：直连名单为空」,返回。activeScopes 在 Bypass 模式用 Bypass 名单逐项 scopeResolver(启动接回保护那段同样)。「开始连接」Journal 里代理范围写「指定程序直连 N 个」。\n d. ScopePatterns():Apps 或 Bypass 模式返回 activeScopes 的 Pattern,其余 null。ScopeExecutables、FilterExecutables、PatrolNewExecutablesAsync、ChildrenOn、RoutingLearned 只认 Apps,不改。\n e. ApplyKillSwitch:Bypass 调 firewall.ApplyBypassAsync(NodeIps(session), program, hy2Port, realityPort, 同一个 auth 取法)。巡检:Bypass 用 ExpectedRuleNames(同一个 withAuth, kernelDirect: true)、enforceDefaultBlock: true;缺规则时重套用 ApplyBypassAsync。UpdateKillSwitchNode、出口核验、IPv6 探测、公网 IPv4 停住提示都按全部流量的分支走(现有 `!= Apps` 判断已覆盖,核对一遍)。\n f. ReapStaleConnections:Bypass 传 `new ReapPolicy(false, [], program, NodeIps(session), auth) { KernelDirect = true }`。\n g. SetRoutingAsync 加第四个可选参数 `IReadOnlyList<string>? bypass = null`:为 null 时沿用已存的直连名单。写盘前检查直连名单:任何一项所在目录等于或位于后台服务程序目录(Path.GetDirectoryName(serviceProcessPath))或连接内核目录(Path.GetDirectoryName(program))之下(不分大小写,按完整目录比较,前缀相同的别的目录不算)→ message「不能把本软件自己的程序加进直连名单。」,不写盘。成功提示:Bypass 写「代理范围已更新:除 N 个指定程序外都走澳洲出口」。\n\n2.8 Client/IClientFacade.cs、ClientRuntime.cs、Ipc/ControlProtocol.cs、Ipc/ControlServer.cs、Ipc/ControlClient.cs\n a. IClientFacade 加默认方法 `Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren, IReadOnlyList<string>? bypass) => SetRoutingAsync(mode, apps, includeChildren);`;ClientRuntime 实现转给控制器。\n b. ControlRequest 末尾加 `string[]? Bypass = null`;ControlServer 的 set_routing 把它传给四参方法。ControlClient 若有拼 set_routing 的地方同样加参。\n c. ControlSnapshot 加 RoutingBypass,空数组归一写法照 RoutingApps;两个隐式转换都带上。旧快照缺这个字段时取空。\n\n2.9 Environment/EnvironmentSelfCheck.cs\n Bypass 模式单独一支(仅指定程序那支和全部流量那支不改):\n - no_direct_path「配置无直连路径」四项:route.final 为 \"proxy\";有 ip_version 6 且 action reject 的规则;dns.servers 全部 detour proxy;「outbounds direct 只限鉴权与直连名单」:direct 出站 tag 都是 \"direct\",每条 outbound 为 direct 的规则要么是鉴权直连规则(判法同 DirectOnlyForAuth 里的单条判法,且要求 Auth 与 ServiceProcessPath 非空),要么只含 process_path_regex 与 outbound 两个键且匹配式集合等于预期(input.AppPatterns ?? Routing.Bypass 各项 PathPattern);至少有一条名单规则;并且在第一条名单规则之前有一条 process_path_regex 只含 PathPattern(ServiceProcessPath)、outbound 为 proxy 的规则。明细前加「指定程序直连模式:」。\n - ipv6_direct 与全部流量相同(用探测结果)。\n\n2.10 Environment/BrowserVerifyPage.cs\n data-mode:\"apps\"→apps,\"bypass\"→bypass,其余 global。第 5 项:mode 为 bypass 时,loc 等于预期国家 → 通过,明细同全部流量;不等 → 结果「信息」,明细「出口不在澳洲:loc=…、ip=…;这个浏览器在直连名单里属正常,不在名单里请联系管理员」。apps 与 global 两支不改。\n\n2.11 泄漏检测 Diagnostics/LeakCapture.cs、LeakClassifier.cs、LeakReportFormatter.cs、LeakCheckPlan.cs\n a. LeakCheckOptions 与 LeakContext 各加 init 属性 `bool BypassMode`、`string? KernelPath`;LeakCapture 建 LeakContext 时带上;算退出码时传 `options.AppsMode || options.BypassMode`。\n b. LeakClassifier.Listed:BypassMode 为真时,进程为 null → null;进程路径(统一反斜杠)与 KernelPath 不分大小写相等(KernelPath 为 null 时改比文件名是否为 sing-box.exe)→ false;其余 → true。AppsMode 分支不变。FindLanDnsPeer 只看 AppsMode,不改。\n c. LeakReportFormatter:报告 mode 写 \"apps\"/\"bypass\"/\"global\";BypassMode 时标签:false「 [直连名单程序(经连接内核,按设计直连)]」、true「 [其他程序]」、null「 [归属未知]」;结论:有可疑「物理网卡上有不属于直连名单、也不是节点或鉴权的发往公网的流量。」,只有按设计直连的「仅有直连名单程序的流量(按设计直连)。」;UiText 的可疑条数同样排除 Listed 为 false 的,只有按设计直连时第一行写「未发现可疑流量。直连名单程序有 N 条直连，按设计直连。」。AppsMode 与全部流量的文字不变。\n d. LeakCheckPlan.Build:Bypass 模式 AppsMode 为假、Apps 传空、BypassMode 为真、KernelPath 取 ClientSettings.Load()?.SingBoxPath,取不到(null 或读设置抛 LoadAuth 同一组异常)就用 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), ClientSettings.ProductName, \"bin\", \"sing-box.exe\");AppPatterns 为 null。\n\n2.12 Diagnostics/DiagnosticsCollector.cs 与 WinClient.App/Presentation/DiagnosticsExport.cs\n 直连名单非空时,在 routing_apps 之后加 routing_bypass 数组,每项写法同 routing_apps(脱敏后的文件名)。名单为空不写这个字段。\n\n三、界面(WinClient.App)\n\n3.1 MainViewModel.cs\n a. RoutingIsBypass:get 为 RoutingMode == \"bypass\";set 为真且当前不是时发 set_routing(mode \"bypass\",apps 照传 snapshot.RoutingApps,bypass 不传)。RoutingIsGlobal、RoutingIsApps 的 setter 不传 bypass。快照更新时通知 RoutingIsBypass、RoutingBypass。\n b. RoutingBypass => snapshot.RoutingBypass;SelectedBypassApp(同 SelectedRoutingApp 写法)。\n c. AddBypassAppCommand:选程序后发 set_routing(mode 当前、apps 照传、bypass = 原名单加新路径);RemoveBypassAppCommand:去掉 SelectedBypassApp 后发送。CanExecute 同名单程序那两个。\n d. SendAsync 加可选参数 bypass,set_routing 时带进请求。\n3.2 Views/RoutingPage.xaml 与 RoutingPage.xaml.cs(文字一字不改地照抄)\n a. 「仅指定程序」卡片后加第三张卡片(同样式,Margin 0,8,0,0,IsChecked 双向绑 RoutingIsBypass):标题「指定程序直连」,说明「除了下面列出的程序,其他程序都从澳洲出口上网;列出的程序不经澳洲,直接上网。澳洲线路断了,其他程序照样断网,不会改走直连。」。\n b. 原来从「指定的程序」标题到「已自动带上的程序」列表的那一整段包进一个 StackPanel,RoutingIsBypass 为真时隐藏(全部流量和仅指定程序时照旧显示)。\n c. 其后加一段,RoutingIsBypass 为真才显示:标题「直连的程序」(同「指定的程序」样式);小字「同一安装目录里的程序自动算在内;它们启动的、装在别处的程序仍走澳洲出口。」;列表绑 RoutingBypass,条目模板同名单程序(移除按钮 Click=\"RemoveBypass_Click\");空时虚线框文字「还没有直连的程序;点「添加程序…」选一个 .exe」;按钮「添加程序…」绑 AddBypassAppCommand。\n d. RoutingPage.xaml.cs 加 RemoveBypass_Click,写法照 Remove_Click。\n3.3 Presentation/StatusPresentation.cs:未连接副标题,mode 为 bypass 时写「点「连接」后,除指定的 {N} 个程序外都从澳洲出口上网」(N 为 RoutingBypass 个数),另两种不改。\n3.4 界面截图基准图不改(派单方重出)。\n\n四、文档 docs/winclient/分应用代理说明.md\n 在仅指定程序模式各节之后加一节「指定程序直连模式」:做什么;断网保护同全部流量(多一条放行:连接内核发往任意 IPv4,防火墙规则 YuanC-KS-KernelDirect、过滤器 YuanC-WFP-KernelDirect);路由规则顺序(2.2 c);恢复记录 mode 为 bypass;routing.json 的 bypass 字段(为空不写);两份名单分开存;不能把本软件自己的程序加进去。局限:①直连名单程序查域名也经澳洲(整机域名查询都走隧道),个别国内网站可能分到较远的服务器,速度略慢;②它们启动的、装在别的目录的程序走澳洲出口;③只走 IPv4,IPv6 一律拒绝,程序会自己改用 IPv4;④泄漏检测把连接内核发往公网的流量都算作直连名单程序的直连,分不出是哪一个;⑤连接内核停了(被结束、崩溃、重连途中)时,直连名单程序也上不了网;只是澳洲节点连不上而内核还在时,直连名单程序照常上网,其他程序断网;⑥程序自己指定从物理网卡发出的连接会被拦下,直连名单程序也一样,只有经隧道网卡交给连接内核的才能直连。\n\n五、测试(WinClient.Tests;每个新测试方法名都含 Bypass,好让 --filter FullyQualifiedName~Bypass 选中;放进既有测试文件或新文件都行)\n - RoutingSettings:bypass 往返;缺字段为空;bypass 空时写盘字节与现在相同;超 32 与非法路径报错;两份名单互不影响。\n - RoutingRenderer:Bypass 规则顺序与内容逐字(有鉴权、无鉴权两种);final 为 proxy;名单空抛;dns 有不带 proxy 的服务器抛;全部流量与仅指定程序输出不变(既有测试覆盖即可)。\n - KillSwitchPlanner:kernelDirect 动作列表(RecordState 在最前、KernelDirect 规则在 Lan 之后、没有地址协议端口);脚本含 mode = 'bypass' 和 KernelDirect 的 New-NetFirewallRule 且该行没有 -RemoteAddress;ExpectedRuleNames 带 kernelDirect。\n - WfpPlanner:kernelDirect 多一个 ConnectV4 放行、权重 12、只限程序;为假时与现在逐项相同。\n - KillSwitchApplier(用既有假执行器与假过滤层):ApplyBypassAsync 装的过滤层含 KernelDirect;随后 UpdateNodeAsync 仍含;再 ApplyAsync 后不含;RefreshAuthAsync 对 mode bypass 的记录会重装且含 KernelDirect。\n - StaleConnectionPlanner:KernelDirect 为真时内核连非节点地址不选,为假时照选。\n - ClientController(用 ControllerTests 里的夹具):Bypass 名单空拒连与提示;连接时调 ApplyBypassAsync、渲染配置带名单直连规则;巡检用带 KernelDirect 的规则名;缺规则重套用走 ApplyBypassAsync;恢复记录 mode 不一致时拒连;SetRouting 的 bypass 为 null 沿用、本软件目录下的程序被拒、提示文字;快照带 RoutingBypass;连接清理带 KernelDirect。\n - EnvironmentSelfCheck:Bypass 合格配置四项通过;多一条别的直连规则、缺服务→proxy 规则、final 不是 proxy 各判未通过。\n - BrowserVerifyPage:bypass 的 data-mode。\n - 泄漏检测:Bypass 下内核流 Listed 为 false、其他程序 true、未知 null;退出码只算非 false;报告 mode 与结论、UiText 文字;KernelPath 为 null 时按文件名认。\n - IPC:RoutingBypass 往返、旧快照缺字段为空、set_routing 带 bypass 传到 facade。\n - 诊断:名单非空才有 routing_bypass。\n 既有测试断言一条不改;只许补夹具(假断网保护、假 facade 加新方法)。有既有断言变红就停下交 blocked 写 forks。\n\n六、交活说明:改了哪几处;BUILD、T-BYPASS、TEST 的结果。\n",
+  "background": "项目:Windows 客户端(.NET 9、C# 13)。winclient/WinClient.Core 是纯逻辑,测试 WinClient.Tests 只引用 Core,WinClient.App 是 WPF 界面。\n\n开工先读(全文):\n- winclient/WinClient.Core/Client/RoutingSettings.cs、RoutingRenderer.cs、AppScope.cs、ClientController.cs、ClientRuntime.cs、IClientFacade.cs\n- winclient/WinClient.Core/Firewall/KillSwitchPlanner.cs、KillSwitchApplier.cs、KillSwitchRecord.cs、WfpPlanner.cs、DisabledKillSwitch.cs、RouteGuard.cs\n- winclient/WinClient.Core/Network/ConnectionReaper.cs\n- winclient/WinClient.Core/Pairing/LocalConfigRenderer.cs(看内核配置原样:dns 只有经隧道的 1.1.1.1,route.final 为 proxy)\n- winclient/WinClient.Core/Environment/EnvironmentSelfCheck.cs、BrowserVerifyPage.cs\n- winclient/WinClient.Core/Diagnostics/LeakCapture.cs、LeakClassifier.cs、LeakReportFormatter.cs、LeakCheckPlan.cs、DiagnosticsCollector.cs\n- winclient/WinClient.Core/Ipc/ControlProtocol.cs、ControlServer.cs、ControlClient.cs\n- winclient/WinClient.App/MainViewModel.cs、Views/RoutingPage.xaml、Views/RoutingPage.xaml.cs、Presentation/StatusPresentation.cs、Presentation/DiagnosticsExport.cs\n- winclient/WinClient.Tests/ControllerTests.cs、RoutingTests.cs、FirewallTests.cs、WfpPlannerTests.cs、WfpApplierTests.cs、StaleConnectionTests.cs、EnvironmentSelfCheckTests.cs、LeakCaptureTests.cs、IpcTests.cs、AuthPermitRefreshTests.cs\n- docs/winclient/分应用代理说明.md\n\n坑与规矩:\n- 本机是开发机:不许安装、启动、停止本产品的后台服务,不许改防火墙、过滤层、路由、注册表和系统设置;不设 YUANC_WFP_LIVE。\n- 产品代码不新增任何起进程的代码。\n- JSON 一律 System.Text.Json,不装新依赖。\n- 日志与提示里不写完整路径、地址、端口;Journal 只写文件名。\n- 全部流量与仅指定程序两种模式的行为、渲染出的配置、防火墙脚本、过滤器清单一律不变,既有测试就是证据。\n- 工位里不许装依赖;缺依赖、要改施工面外的文件、要放宽断言,停下交 blocked 并写 forks。\n- 命令单独一条执行:不要写 cd &&、管道、2>&1。\n- 构建前会自动取两个第三方件(winclient/third_party/cache/ 里有压缩包时不联网)。\n- 代码注释写中文,简短。界面文字照契约抄,不自己加。",
+  "baseRef": "origin/main",
+  "workbuddyTier": "hard",
+  "autoLand": false,
+  "nonGoals": [
+    "不改全部流量与仅指定程序两种模式的任何行为",
+    "不给直连名单程序加国内域名解析",
+    "不让直连名单程序启动的子程序跟着直连",
+    "不打发布包,不改版本号,不做真机实测",
+    "不重出界面截图基准图"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Client/RoutingSettings.cs",
+    "winclient/WinClient.Core/Client/RoutingRenderer.cs",
+    "winclient/WinClient.Core/Client/ClientController.cs",
+    "winclient/WinClient.Core/Client/ClientRuntime.cs",
+    "winclient/WinClient.Core/Client/IClientFacade.cs",
+    "winclient/WinClient.Core/Firewall/KillSwitchPlanner.cs",
+    "winclient/WinClient.Core/Firewall/KillSwitchApplier.cs",
+    "winclient/WinClient.Core/Firewall/KillSwitchRecord.cs",
+    "winclient/WinClient.Core/Firewall/WfpPlanner.cs",
+    "winclient/WinClient.Core/Firewall/DisabledKillSwitch.cs",
+    "winclient/WinClient.Core/Network/ConnectionReaper.cs",
+    "winclient/WinClient.Core/Environment/EnvironmentSelfCheck.cs",
+    "winclient/WinClient.Core/Environment/BrowserVerifyPage.cs",
+    "winclient/WinClient.Core/Diagnostics/LeakCapture.cs",
+    "winclient/WinClient.Core/Diagnostics/LeakClassifier.cs",
+    "winclient/WinClient.Core/Diagnostics/LeakReportFormatter.cs",
+    "winclient/WinClient.Core/Diagnostics/LeakCheckPlan.cs",
+    "winclient/WinClient.Core/Diagnostics/DiagnosticsCollector.cs",
+    "winclient/WinClient.Core/Ipc/ControlProtocol.cs",
+    "winclient/WinClient.Core/Ipc/ControlServer.cs",
+    "winclient/WinClient.Core/Ipc/ControlClient.cs",
+    "winclient/WinClient.App/MainViewModel.cs",
+    "winclient/WinClient.App/Views/RoutingPage.xaml",
+    "winclient/WinClient.App/Views/RoutingPage.xaml.cs",
+    "winclient/WinClient.App/Presentation/StatusPresentation.cs",
+    "winclient/WinClient.App/Presentation/DiagnosticsExport.cs",
+    "winclient/WinClient.Tests/*.cs",
+    "winclient/WinClient.UiTests/*.cs",
+    "docs/winclient/分应用代理说明.md"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/design/**",
+    "docs/plans/**",
+    "docs/口径速查表.md",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.UiTests/Baselines/**",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj",
+    "winclient/WinClient.UiTests/WinClient.UiTests.csproj"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-BYPASS",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~Bypass"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "契约第五节列的各组新测试全绿且真跑到(输出里通过数不少于 20)。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 10800,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先写 2.1~2.6 与对应测试。",
+    "写 2.7~2.12 与测试。",
+    "写第三节界面。",
+    "改文档。",
+    "BUILD、T-BYPASS、TEST 全绿后交活。"
+  ]
+}
