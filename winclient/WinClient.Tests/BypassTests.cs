@@ -303,4 +303,90 @@ public sealed class BypassTests
     {
         public Task<CommandResult> RunAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken = default) => Task.FromResult(new CommandResult(0, ""));
     }
+
+    [Fact]
+    public void BypassLeakKernelLocation()
+    {
+        Assert.Equal(((string?)@"D:\k\sb.exe", (string?)null), LeakCheckPlan.KernelLocation(@"D:\k\sb.exe", @"C:\PD"));
+        Assert.Equal(((string?)null, (string?)@"C:\PD\YuanC\bin"), LeakCheckPlan.KernelLocation(null, @"C:\PD"));
+        Assert.Equal(((string?)null, (string?)@"C:\PD\YuanC\bin"), LeakCheckPlan.KernelLocation("  ", @"C:\PD"));
+    }
+
+    [Theory]
+    [InlineData(@"C:\PD\YuanC\bin\1.14.7\sing-box.exe", false)]
+    [InlineData(@"c:\pd\yuanc\BIN\1.14.7\SING-BOX.EXE", false)]
+    [InlineData(@"C:\PD\YuanC\bin\sing-box.exe", false)]
+    [InlineData(@"C:\PD\YuanC\bin\1.14.7\other.exe", true)]
+    [InlineData(@"C:\Other\sing-box.exe", true)]
+    [InlineData(@"C:\PD\YuanC\bin\a\b\sing-box.exe", true)]
+    [InlineData(@"C:\PD\YuanC\binx\1\sing-box.exe", true)]
+    [InlineData(null, null)]
+    public void BypassLeakKernelRoot(string? process, bool? listed)
+    {
+        var local = IPAddress.Parse("192.168.1.5");
+        var context = new LeakContext(new HashSet<IPAddress> { local }, new HashSet<IPAddress>(), null, false, [])
+            { BypassMode = true, KernelRoot = @"C:\PD\YuanC\bin", KernelPath = null };
+        var packet = new CapturedPacket(1, local, IPAddress.Parse("8.8.8.8"), "TCP", 5000, 443);
+        var verdict = LeakClassifier.Classify([packet], context, _ => process);
+        Assert.Equal(listed, Assert.Single(verdict.Suspicious).Listed);
+        Assert.Equal(listed == false ? 0 : 1, LeakClassifier.ExitCode(verdict, true));
+    }
+
+    [Fact]
+    public void BypassLeakKernelPathWinsOverName()
+    {
+        var local = IPAddress.Parse("192.168.1.5");
+        var context = new LeakContext(new HashSet<IPAddress> { local }, new HashSet<IPAddress>(), null, false, [])
+            { BypassMode = true, KernelPath = @"C:\PD\YuanC\bin\1.14.7\sing-box.exe", KernelRoot = null };
+        var packet = new CapturedPacket(1, local, IPAddress.Parse("8.8.8.8"), "TCP", 5000, 443);
+        var verdict = LeakClassifier.Classify([packet], context, _ => @"C:\Other\sing-box.exe");
+        Assert.Equal((bool?)true, Assert.Single(verdict.Suspicious).Listed);
+    }
+
+    [Fact]
+    public async Task BypassLeakCapturePassesKernelRoot()
+    {
+        using var temp = new TempDirectory();
+        var bin = Path.Combine(temp.Path, "bin");
+        var kernel = Path.Combine(bin, "1.14.7", "sing-box.exe");
+        var local = IPAddress.Parse("192.168.1.5");
+        var remote = IPAddress.Parse("74.125.250.129");
+        var runner = new BypassCaptureRunner(PcapBuilder.File(PcapBuilder.Shb(), PcapBuilder.Idb(1),
+            PcapBuilder.Epb(PcapBuilder.Ipv4("192.168.1.5", "74.125.250.129", 6, 50000, 443))));
+        var tcp = new BypassTcpTable([new TcpEntry(5, local, 50000, remote, 443, 9, kernel)]);
+        var options = new LeakCheckOptions(1, "13.237.1.2", Path.Combine(temp.Path, "out"), false, false, [], null)
+            { BypassMode = true, KernelRoot = bin, KernelPath = null };
+        var result = await new LeakCapture(runner, tcp, new BypassUdpTable([]), () => new HashSet<IPAddress> { local },
+            BypassNoDelay, () => new HashSet<ulong>()).RunAsync(options, CancellationToken.None);
+        Assert.Equal(0, result.ExitCode);
+        var flow = Assert.Single(result.Verdict!.Suspicious);
+        Assert.Equal(kernel, flow.Process);
+        Assert.False(flow.Listed);
+    }
+
+    private static Task BypassNoDelay(TimeSpan span, CancellationToken token) => Task.CompletedTask;
+
+    private sealed class BypassTcpTable(IReadOnlyList<TcpEntry> rows) : ITcpTable
+    {
+        public IReadOnlyList<TcpEntry> Snapshot() => rows;
+        public bool Reset(TcpEntry entry) => false;
+    }
+
+    private sealed class BypassUdpTable(IReadOnlyList<UdpEntry> rows) : IUdpTable
+    {
+        public IReadOnlyList<UdpEntry> Snapshot() => rows;
+    }
+
+    private sealed class BypassCaptureRunner(byte[] pcap) : ICommandRunner
+    {
+        public Task<CommandResult> RunAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken = default)
+        {
+            var verb = startInfo.ArgumentList[0];
+            if (verb == "etl2pcap")
+                File.WriteAllBytes(startInfo.ArgumentList[startInfo.ArgumentList.IndexOf("--out") + 1], pcap);
+            if (verb == "start")
+                File.WriteAllText(startInfo.ArgumentList[startInfo.ArgumentList.IndexOf("--file-name") + 1], "etl");
+            return Task.FromResult(new CommandResult(0, ""));
+        }
+    }
 }

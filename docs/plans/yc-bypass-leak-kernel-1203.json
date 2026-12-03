@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-ROUTING-BYPASS-1203",
+  "slug": "yc-bypass-leak-kernel-1203",
+  "title": "指定程序直连:泄漏检测认版本目录里的连接内核",
+  "goal": "一、要解决什么\n\n看板 WINCLIENT-ROUTING-BYPASS-1203(负责人 2026-12-03「加，你来做」,指定程序直连模式)。国内电脑真机实测 0.1.9:指定程序直连模式下点「开始检测」,连接内核替直连名单程序直连发出的 1842 个包被标成「[其他程序]」、算进可疑流量,结论变成「发现可疑流量」。按设计这些包应标「[直连名单程序(经连接内核,按设计直连)]」,不算可疑。\n\n根因:LeakCheckPlan.LoadKernelPath 在设置里没有 sing_box_path 时退回 %ProgramData%\\YuanC\\bin\\sing-box.exe;而实际内核由 KernelInstaller.Ensure 解到带版本号的目录 %ProgramData%\\YuanC\\bin\\<版本>\\sing-box.exe(真机上是 bin\\1.14.7\\sing-box.exe),路径对不上,LeakClassifier 把内核当成别的程序。\n\n二、怎么改(只改泄漏检测;连接、断网保护、内核配置一律不动)\n\n2.1 LeakCheckPlan 新增纯函数\n    public static (string? Path, string? Root) KernelLocation(string? configuredPath, string programDataRoot)\n    configuredPath 非空白:返回 (configuredPath, null);否则返回 (null, Path.Combine(programDataRoot, ClientSettings.ProductName, \"bin\"))。\n    Build 在直连模式下用它:configuredPath 取 ClientSettings.Load()?.SingBoxPath(读设置出异常按 null 处理,沿用现有异常清单),programDataRoot 取 Environment.GetFolderPath(SpecialFolder.CommonApplicationData);结果分别填 KernelPath 与新属性 KernelRoot。非直连模式两者都是 null。删掉 DefaultKernelPath。\n\n2.2 LeakCheckOptions、LeakContext 各加 init 属性 public string? KernelRoot { get; init; };LeakCapture 拼 LeakContext 时照传。\n\n2.3 LeakClassifier.Listed 的直连模式分支改成:process 为 null 返回 null;否则算出「是不是连接内核」,返回它的否定。是连接内核的条件(规范化后不分大小写比较,规范化沿用现有 Normalize):\n    a) KernelPath 非 null 且与进程路径相等;或\n    b) KernelRoot 非 null,且进程路径等于 <KernelRoot>\\sing-box.exe,或等于 <KernelRoot>\\<恰好一层目录名>\\sing-box.exe(这一层不能为空、不能含反斜杠);\n    c) KernelPath 与 KernelRoot 都是 null 时,保留现有退路:文件名是 sing-box.exe。\n    KernelPath 非 null 时不看 KernelRoot,反之亦然(2.1 保证只填一个)。\n    别的目录里的 sing-box.exe、KernelRoot 下两层及更深的 sing-box.exe、KernelRoot 下名字不是 sing-box.exe 的程序,都算「其他程序」(返回 true)。\n\n2.4 文档 docs/winclient/分应用代理说明.md「指定程序直连模式」节局限第 4 条末尾补一句:「检测按 %ProgramData%\\YuanC\\bin 下各版本目录里的 sing-box.exe 认连接内核;设置里指定了内核路径时只认那一个。」\n\n三、测试(新测试类名带 Bypass,放进 winclient/WinClient.Tests/BypassTests.cs 末尾,原有测试一条不改)\n\n3.1 BypassLeakKernelLocation:KernelLocation(@\"D:\\k\\sb.exe\", @\"C:\\PD\") 返回 (@\"D:\\k\\sb.exe\", null);KernelLocation(null, @\"C:\\PD\") 与 KernelLocation(\"  \", @\"C:\\PD\") 返回 (null, @\"C:\\PD\\YuanC\\bin\")。\n3.2 BypassLeakKernelRoot(Theory),上下文 BypassMode=true、KernelRoot=@\"C:\\PD\\YuanC\\bin\"、KernelPath=null,单个包按 BypassLeakClassifiesOwners 的写法分类,断言 Listed:\n    @\"C:\\PD\\YuanC\\bin\\1.14.7\\sing-box.exe\" → false;@\"c:\\pd\\yuanc\\BIN\\1.14.7\\SING-BOX.EXE\" → false;@\"C:\\PD\\YuanC\\bin\\sing-box.exe\" → false;\n    @\"C:\\PD\\YuanC\\bin\\1.14.7\\other.exe\" → true;@\"C:\\Other\\sing-box.exe\" → true;@\"C:\\PD\\YuanC\\bin\\a\\b\\sing-box.exe\" → true;@\"C:\\PD\\YuanC\\binx\\1\\sing-box.exe\" → true;null → null。\n    同时断言 LeakClassifier.ExitCode(verdict, true) 在 Listed 为 false 时是 0,为 true 或 null 时是 1。\n3.3 BypassLeakKernelPathWinsOverName:KernelPath=@\"C:\\PD\\YuanC\\bin\\1.14.7\\sing-box.exe\"、KernelRoot=null 时,@\"C:\\Other\\sing-box.exe\" → true(只认指定的那一个)。\n3.4 BypassLeakCapturePassesKernelRoot:参照 LeakCaptureTests 现有的替身写法跑一次 LeakCapture,options 设 BypassMode=true、KernelRoot 为临时目录下的 bin,抓到的唯一一个发往公网的包归属 <bin>\\1.14.7\\sing-box.exe,断言结果 ExitCode 为 0、该流 Listed 为 false。替身写法实在接不上时,改为断言 LeakCapture 拼出的 LeakContext 带上了 KernelRoot(可以为此把拼上下文的那一段提成 internal static 方法,WinClient.Tests 已能看到 internal 的话直接用;看不到就用 public)。\n\n四、文字\n\n界面、报告里的现有文字一个不改。\n",
+  "background": "项目:Windows 客户端(.NET 9、C# 13)。winclient/WinClient.Core 是纯逻辑,测试 WinClient.Tests 只引用 Core。\n\n开工先读(全文):\n- winclient/WinClient.Core/Diagnostics/LeakCheckPlan.cs、LeakCapture.cs、LeakClassifier.cs、LeakReportFormatter.cs\n- winclient/WinClient.Core/Kernel/KernelInstaller.cs(看内核解到哪个目录)\n- winclient/WinClient.Tests/BypassTests.cs(BypassLeakClassifiesOwners、BypassLeakFallsBackToKernelName 两条是现有写法)\n- winclient/WinClient.Tests/LeakCaptureTests.cs(替身写法)\n- docs/winclient/分应用代理说明.md「指定程序直连模式」节\n\n命令单独一条执行,不要用 cd &&、管道或 2>&1。",
+  "baseRef": "origin/main",
+  "autoLand": false,
+  "nonGoals": [
+    "不改连接、断网保护、内核配置、连接清理",
+    "不改界面与报告里的任何现有文字",
+    "不改全部流量与仅指定程序模式的检测行为",
+    "不打发布包,不改版本号"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Diagnostics/LeakCheckPlan.cs",
+    "winclient/WinClient.Core/Diagnostics/LeakCapture.cs",
+    "winclient/WinClient.Core/Diagnostics/LeakClassifier.cs",
+    "winclient/WinClient.Tests/BypassTests.cs",
+    "docs/winclient/分应用代理说明.md"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/design/**",
+    "docs/plans/**",
+    "docs/口径速查表.md",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.UiTests/**",
+    "winclient/WinClient.App/**",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-LEAK",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~BypassLeak"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "第三节 3.1~3.4 的新测试全绿且真跑到(输出里通过数不少于 15)。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 7200,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先写第三节测试,确认在旧代码上失败。",
+    "按第二节改代码与文档。",
+    "BUILD、T-LEAK、TEST 全绿后交活。"
+  ]
+}

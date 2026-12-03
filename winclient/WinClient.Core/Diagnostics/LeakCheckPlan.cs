@@ -17,18 +17,26 @@ public static class LeakCheckPlan
         var routing = new RoutingSettingsStore().Read();
         var apps = routing.Mode == RoutingMode.Apps;
         var bypass = routing.Mode == RoutingMode.Bypass;
+        var (kernelPath, kernelRoot) = bypass
+            ? KernelLocation(LoadKernelPath(), Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData))
+            : ((string?)null, (string?)null);
         return new LeakCheckOptions(seconds, node, outputDirectory, keepCapture, apps, bypass ? [] : routing.Apps, LoadAuth())
         {
-            AppPatterns = apps ? ScopePatterns(routing.Apps) : null, BypassMode = bypass, KernelPath = bypass ? LoadKernelPath() : null
+            AppPatterns = apps ? ScopePatterns(routing.Apps) : null, BypassMode = bypass, KernelPath = kernelPath, KernelRoot = kernelRoot
         };
     }
 
-    private static string LoadKernelPath()
+    /// <summary>连接内核在哪:设置里指定了路径就只认那一个,否则认 ProgramData 下各版本目录所在的那一层。</summary>
+    public static (string? Path, string? Root) KernelLocation(string? configuredPath, string programDataRoot) =>
+        string.IsNullOrWhiteSpace(configuredPath)
+            ? (null, Path.Combine(programDataRoot, ClientSettings.ProductName, "bin"))
+            : (configuredPath, null);
+
+    private static string? LoadKernelPath()
     {
-        try { return ClientSettings.Load()?.SingBoxPath ?? DefaultKernelPath(); }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UriFormatException or FormatException or JsonException or UnauthorizedAccessException) { return DefaultKernelPath(); }
+        try { return ClientSettings.Load()?.SingBoxPath; }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UriFormatException or FormatException or JsonException or UnauthorizedAccessException) { return null; }
     }
-    private static string DefaultKernelPath() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), ClientSettings.ProductName, "bin", "sing-box.exe");
 
     /// <summary>从内核配置里取主通道的节点地址。读不到、不是 JSON、不是 IPv4 字面量都返回 null(调用方退回连接表),不抛异常。</summary>
     public static string? NodeFromKernelConfig(string path)

@@ -13,6 +13,8 @@ public sealed record LeakContext(IReadOnlySet<IPAddress> LocalAddresses, IReadOn
     public IReadOnlyList<string>? AppPatterns { get; init; }
     public bool BypassMode { get; init; }
     public string? KernelPath { get; init; }
+    /// <summary>连接内核所在的一层目录(%ProgramData%\YuanC\bin);设置里指定了内核路径时为 null。</summary>
+    public string? KernelRoot { get; init; }
 }
 
 public sealed record SuspiciousFlow(string Protocol, string Remote, int RemotePort, string? Process, bool? Listed, int Count);
@@ -98,10 +100,7 @@ public static class LeakClassifier
         if (context.BypassMode)
         {
             if (process is null) return null;
-            var bypassPath = Normalize(process);
-            return context.KernelPath is null
-                ? !string.Equals(bypassPath.Split('\\').Last(), "sing-box.exe", StringComparison.OrdinalIgnoreCase)
-                : !string.Equals(bypassPath, Normalize(context.KernelPath), StringComparison.OrdinalIgnoreCase);
+            return !IsKernel(Normalize(process), context);
         }
         if (!context.AppsMode || process is null) return null;
         var path = Normalize(process);
@@ -113,6 +112,26 @@ public static class LeakClassifier
             if (slash > 0 && path.StartsWith(listed[..(slash + 1)], StringComparison.OrdinalIgnoreCase)) return true;
         }
         return context.AppPatterns is { } patterns && patterns.Any(pattern => MatchesPattern(pattern, path));
+    }
+
+    /// <summary>
+    /// 直连模式下的连接内核判定:设置里指定了内核路径时只认那一个;否则认 KernelRoot 本身或它下面恰好一层版本目录里的 sing-box.exe;
+    /// 两者都没有时退回按文件名认。规范化后的路径不分大小写比较。
+    /// </summary>
+    private static bool IsKernel(string path, LeakContext context)
+    {
+        const string KernelExe = "sing-box.exe";
+        if (context.KernelPath is { } configured)
+            return string.Equals(path, Normalize(configured), StringComparison.OrdinalIgnoreCase);
+        if (context.KernelRoot is not { } root)
+            return string.Equals(path.Split('\\').Last(), KernelExe, StringComparison.OrdinalIgnoreCase);
+        var directory = Normalize(root).TrimEnd('\\');
+        if (string.Equals(path, directory + "\\" + KernelExe, StringComparison.OrdinalIgnoreCase)) return true;
+        var prefix = directory + "\\";
+        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        var rest = path[prefix.Length..].Split('\\');
+        // 恰好一层目录名(不能为空、不能含反斜杠)下面才是 sing-box.exe。
+        return rest.Length == 2 && rest[0].Length > 0 && string.Equals(rest[1], KernelExe, StringComparison.OrdinalIgnoreCase);
     }
 
     // 匹配式编译失败或匹配超时都当作不匹配,不抛出。
