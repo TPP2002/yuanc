@@ -11,6 +11,8 @@ public sealed record LeakContext(IReadOnlySet<IPAddress> LocalAddresses, IReadOn
 {
     /// <summary>客户端连带范围匹配式(格式同 AppScope.Pattern,以 (?i) 开头的 RE2 写法);为 null 时只认所选程序本身与其目录。</summary>
     public IReadOnlyList<string>? AppPatterns { get; init; }
+    public bool BypassMode { get; init; }
+    public string? KernelPath { get; init; }
 }
 
 public sealed record SuspiciousFlow(string Protocol, string Remote, int RemotePort, string? Process, bool? Listed, int Count);
@@ -93,6 +95,14 @@ public static class LeakClassifier
 
     private static bool? Listed(string? process, LeakContext context)
     {
+        if (context.BypassMode)
+        {
+            if (process is null) return null;
+            var bypassPath = Normalize(process);
+            return context.KernelPath is null
+                ? !string.Equals(bypassPath.Split('\\').Last(), "sing-box.exe", StringComparison.OrdinalIgnoreCase)
+                : !string.Equals(bypassPath, Normalize(context.KernelPath), StringComparison.OrdinalIgnoreCase);
+        }
         if (!context.AppsMode || process is null) return null;
         var path = Normalize(process);
         foreach (var app in context.Apps)

@@ -30,6 +30,7 @@ public sealed record ClientSnapshot(ConnectionState State, string Status, string
     public string SelfCheckStatus { get; init; } = "未检测";
     public string RoutingMode { get; init; } = "global";
     public string[] RoutingApps { get; init; } = [];
+    public string[] RoutingBypass { get; init; } = [];
     public bool RoutingChildren { get; init; } = true;
     private readonly string[] routingLearned = [];
     public string[] RoutingLearned { get => routingLearned; init => routingLearned = value.Length == 0 ? [] : value; }
@@ -148,11 +149,11 @@ public sealed class ClientController : IDisposable
             return new(machine.State, machine.StatusText, message, protection)
             { Mode = sessionSource?.Mode ?? "未配置", ExitStatus = exitStatus, ExitIp = exitIp, GuardStatus = guardStatus,
                 EnvironmentEnabled = environmentSettings?.Read().Enabled ?? true, EnvironmentStatus = environmentStatus,
-                SelfCheckStatus = selfCheckStatus, RoutingMode = ModeName(routing), RoutingApps = routing.Apps.ToArray(),
+                SelfCheckStatus = selfCheckStatus, RoutingMode = ModeName(routing), RoutingApps = routing.Apps.ToArray(), RoutingBypass = routing.Bypass.ToArray(),
                 RoutingChildren = routing.IncludeChildren, RoutingLearned = routing.Mode == RoutingMode.Apps && routing.IncludeChildren ? children?.Learned.ToArray() ?? [] : [] };
         }
     }
-    private static string ModeName(RoutingPolicy policy) => policy.Mode == RoutingMode.Apps ? "apps" : "global";
+    private static string ModeName(RoutingPolicy policy) => policy.Mode switch { RoutingMode.Apps => "apps", RoutingMode.Bypass => "bypass", _ => "global" };
     public event Action<ClientSnapshot>? Changed;
 
     public ClientController(AuthApiClient? auth, ICredentialStore credentials, IKillSwitch firewall,
@@ -263,7 +264,7 @@ public sealed class ClientController : IDisposable
                 try
                 {
                     activeRouting = routingSettings?.Read() ?? RoutingPolicy.Global;
-                    activeScopes = activeRouting.Mode == RoutingMode.Apps ? activeRouting.Apps.Select(scopeResolver).ToArray() : [];
+                    activeScopes = ActiveScopeList().Select(scopeResolver).ToArray();
                 }
                 catch (Exception ex) when (IsOperational(ex)) { WriteJournal("启动：读不到代理范围设置：" + ConnectJournal.Describe(ex)); }
                 await ExecuteAsync(machine.Handle(new(ConnectionEventKind.OperationFailed)));
@@ -396,7 +397,9 @@ public sealed class ClientController : IDisposable
             activeRouting = routingSettings?.Read() ?? RoutingPolicy.Global;
             if (activeRouting.Mode == RoutingMode.Apps && activeRouting.Apps.Count == 0)
             { message = "仅指定程序模式至少要选一个程序,请先添加程序或切回全部流量。"; WriteJournal("连接未开始：指定程序名单为空"); return; }
-            activeScopes = activeRouting.Mode == RoutingMode.Apps ? activeRouting.Apps.Select(scopeResolver).ToArray() : [];
+            if (activeRouting.Mode == RoutingMode.Bypass && activeRouting.Bypass.Count == 0)
+            { message = "指定程序直连模式至少要选一个程序,请先添加程序或切回全部流量。"; WriteJournal("连接未开始：直连名单为空"); return; }
+            activeScopes = ActiveScopeList().Select(scopeResolver).ToArray();
             if (firewall.HasPendingState && (firewall.PendingMode ?? "global") != ModeName(activeRouting))
             { message = "上次的断网保护记录与当前代理范围不一致,请先用原来的代理范围连接并正常断开,或重启后台服务后再试。"; WriteJournal("连接未开始：恢复记录与代理范围不一致"); return; }
             if (ChildrenOn) children!.Begin(activeScopes);
@@ -422,7 +425,7 @@ public sealed class ClientController : IDisposable
             firstAttempt = !protection && !firewall.HasPendingState;
             firstBackoffs = 0;
             WriteJournal($"开始连接：模式={sessionSource.Mode}，代理范围=" +
-                $"{(activeRouting.Mode == RoutingMode.Apps ? $"仅指定程序 {activeRouting.Apps.Count} 个" : "全部流量")}" +
+                $"{(activeRouting.Mode == RoutingMode.Apps ? $"仅指定程序 {activeRouting.Apps.Count} 个" : activeRouting.Mode == RoutingMode.Bypass ? $"指定程序直连 {activeRouting.Bypass.Count} 个" : "全部流量")}" +
                 $"，首次尝试={(firstAttempt ? "是" : "否")}");
             lifetime.Cancel();
             lifetime.Dispose();
@@ -487,7 +490,7 @@ public sealed class ClientController : IDisposable
         finally { Publish(); gate.Release(); }
     }
 
-    public async Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren = null)
+    public async Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren = null, IReadOnlyList<string>? bypass = null)
     {
         await gate.WaitAsync();
         try
@@ -497,15 +500,26 @@ public sealed class ClientController : IDisposable
             if (firewall.HasPendingState)
             { message = "断网保护的恢复记录尚在,请先连接并正常断开后再更改代理范围。"; return; }
             RoutingPolicy policy;
-            try { policy = RoutingPolicy.Create(mode, apps, includeChildren ?? routingSettings?.Read().IncludeChildren ?? true); }
+            try { var saved = routingSettings?.Read() ?? RoutingPolicy.Global; policy = RoutingPolicy.Create(mode, apps, includeChildren ?? saved.IncludeChildren, bypass ?? saved.Bypass); }
             catch (ArgumentException ex) { message = ex.Message; return; }
+            if (policy.Bypass.Any(path => IsOwnDirectory(path, serviceProcessPath) || IsOwnDirectory(path, program)))
+            { message = "不能把本软件自己的程序加进直连名单。"; return; }
             if (routingSettings is null) { message = "代理范围设置不可用,请联系管理员。"; return; }
             routingSettings.Write(policy);
             children?.Configure(policy);
-            message = policy.Mode == RoutingMode.Global ? "代理范围已更新:全部流量" : $"代理范围已更新:仅 {policy.Apps.Count} 个指定程序";
+            message = policy.Mode == RoutingMode.Global ? "代理范围已更新:全部流量" : policy.Mode == RoutingMode.Bypass
+                ? $"代理范围已更新:除 {policy.Bypass.Count} 个指定程序外都走澳洲出口" : $"代理范围已更新:仅 {policy.Apps.Count} 个指定程序";
         }
         catch (Exception ex) when (IsOperational(ex)) { message = "代理范围保存失败,请联系管理员。"; }
         finally { Publish(); gate.Release(); }
+    }
+
+    private static bool IsOwnDirectory(string path, string ownPath)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        var own = Path.GetDirectoryName(Path.GetFullPath(ownPath));
+        return dir is not null && own is not null && (string.Equals(dir, own, StringComparison.OrdinalIgnoreCase)
+            || dir.StartsWith(Path.EndsInDirectorySeparator(own) ? own : own + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
     }
 
     public async Task ForceRestoreEnvironmentAsync()
@@ -722,7 +736,8 @@ public sealed class ClientController : IDisposable
         RoutingRenderer.Render(LocalConfigRenderer.Render(value.Node), activeRouting, serviceProcessPath,
             sessionSource is AuthServerSessionSource ? authEndpoint : null, ScopePatterns(), ChildrenOn ? children!.RuleSetPath : null);
 
-    private string[]? ScopePatterns() => activeRouting.Mode == RoutingMode.Apps ? activeScopes.Select(scope => scope.Pattern).ToArray() : null;
+    private IReadOnlyList<string> ActiveScopeList() => activeRouting.Mode switch { RoutingMode.Apps => activeRouting.Apps, RoutingMode.Bypass => activeRouting.Bypass, _ => [] };
+    private string[]? ScopePatterns() => activeRouting.Mode is RoutingMode.Apps or RoutingMode.Bypass ? activeScopes.Select(scope => scope.Pattern).ToArray() : null;
 
     /// <summary>全部名单项连带范围内的程序文件并集(不分大小写去重),给过滤层与连接清理使用。</summary>
     private string[] ScopeExecutables() => activeScopes.SelectMany(scope => scope.Executables).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -774,6 +789,8 @@ public sealed class ClientController : IDisposable
                         try
                         {
                             if (activeRouting.Mode == RoutingMode.Apps) await ApplyAppsAsync();
+                            else if (activeRouting.Mode == RoutingMode.Bypass) await firewall.ApplyBypassAsync(NodeIps(session!), program, session!.Node.Hy2Port, session.Node.RealityPort,
+                                    sessionSource is AuthServerSessionSource ? authEndpoint : null);
                             else await firewall.ApplyAsync(NodeIps(session!), program, session!.Node.Hy2Port, session.Node.RealityPort,
                                     sessionSource is AuthServerSessionSource ? authEndpoint : null);
                             protectionVerified = true;
@@ -1052,13 +1069,15 @@ public sealed class ClientController : IDisposable
             var addedNote = await PatrolNewExecutablesAsync();
             var report = activeRouting.Mode == RoutingMode.Apps
                 ? await firewall.PatrolAsync(KillSwitchPlanner.AppRuleNames(activeRouting.Apps.Count), enforceDefaultBlock: false, patrolLifetime.Token)
-                : await firewall.PatrolAsync(KillSwitchPlanner.ExpectedRuleNames(sessionSource is AuthServerSessionSource), enforceDefaultBlock: true, patrolLifetime.Token);
+                : await firewall.PatrolAsync(KillSwitchPlanner.ExpectedRuleNames(sessionSource is AuthServerSessionSource, activeRouting.Mode == RoutingMode.Bypass), enforceDefaultBlock: true, patrolLifetime.Token);
             if (patrolLifetime.IsCancellationRequested || disposed) return;
             if (report.MissingRules.Count > 0)
             {
                 if (session is not null)
                 {
                     if (activeRouting.Mode == RoutingMode.Apps) await ApplyAppsAsync();
+                    else if (activeRouting.Mode == RoutingMode.Bypass) await firewall.ApplyBypassAsync(NodeIps(session), program, session.Node.Hy2Port, session.Node.RealityPort,
+                            sessionSource is AuthServerSessionSource ? authEndpoint : null);
                     else await firewall.ApplyAsync(NodeIps(session), program, session.Node.Hy2Port, session.Node.RealityPort,
                             sessionSource is AuthServerSessionSource ? authEndpoint : null);
                     guardStatus = $"已重建 {report.MissingRules.Count} 条本项目规则";
@@ -1229,8 +1248,8 @@ public sealed class ClientController : IDisposable
         try
         {
             var report = reaper.Reap(new ReapPolicy(activeRouting.Mode == RoutingMode.Apps,
-                activeRouting.Mode == RoutingMode.Apps ? FilterExecutables() : activeRouting.Apps, program,
-                NodeIps(session!), sessionSource is AuthServerSessionSource ? authEndpoint : null));
+                activeRouting.Mode == RoutingMode.Apps ? FilterExecutables() : activeRouting.Mode == RoutingMode.Bypass ? [] : activeRouting.Apps, program,
+                NodeIps(session!), sessionSource is AuthServerSessionSource ? authEndpoint : null) { KernelDirect = activeRouting.Mode == RoutingMode.Bypass });
             if (report.Failed + report.Remaining > 0)
                 reapWarning = $"有 {Math.Max(report.Failed, report.Remaining)} 条连接前建立的连接未能重置,相关软件可能仍走原网络,请重启这些软件。";
         }

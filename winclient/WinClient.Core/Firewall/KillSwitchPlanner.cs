@@ -27,6 +27,7 @@ public sealed record VerifyRules(string[] Names) : FirewallAction;
 public static class KillSwitchPlanner
 {
     public const string Prefix = "YuanC-KS-";
+    public const string KernelDirectRule = Prefix + "KernelDirect";
     public const string AppPrefix = Prefix + "App-";
     public static readonly string[] NonTunLocalAddresses = ["0.0.0.0-126.255.255.255", "128.0.0.0-172.19.0.0",
         "172.19.0.2-255.255.255.255", "::2-fdfe:dcba:9876::0", "fdfe:dcba:9876::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"];
@@ -48,12 +49,12 @@ public static class KillSwitchPlanner
     public const string TunAddress = "172.19.0.1";
     public static string DhcpProgram => Path.Combine(Environment.SystemDirectory, "svchost.exe");
 
-    public static string[] ExpectedRuleNames(bool withAuth) =>
+    public static string[] ExpectedRuleNames(bool withAuth, bool kernelDirect = false) =>
         [NodePrefix + "Tcp", NodePrefix + "Udp", .. (withAuth ? new[] { Prefix + "Auth" } : []),
-            Prefix + "Tun", Prefix + "Loopback", Prefix + "Dhcp", Prefix + "Lan"];
+            Prefix + "Tun", Prefix + "Loopback", Prefix + "Dhcp", Prefix + "Lan", .. (kernelDirect ? new[] { KernelDirectRule } : [])];
 
     public static IReadOnlyList<FirewallAction> Plan(IReadOnlyList<IPAddress> nodeIps,
-        string tunInterfaceName /* 接口保留并校验非空;隧道规则改按本地地址匹配,不再使用网卡名 */, string programPath, int hy2Port, KillSwitchMode mode, int realityPort = 443, AuthEndpoint? auth = null)
+        string tunInterfaceName /* 接口保留并校验非空;隧道规则改按本地地址匹配,不再使用网卡名 */, string programPath, int hy2Port, KillSwitchMode mode, int realityPort = 443, AuthEndpoint? auth = null, bool kernelDirect = false)
     {
         if (mode == KillSwitchMode.Remove) return [new RemoveRulesByPrefix(Prefix), new RestoreProfileDefault()];
         if (mode == KillSwitchMode.Audit) return [new Audit()];
@@ -65,12 +66,14 @@ public static class KillSwitchPlanner
             new SetProfileDefault("Public", "Block"),
             new DisableForeignAllowRules()
         };
+        if (kernelDirect) actions.Insert(0, new RecordState("bypass"));
         actions.AddRange(NodeRules(nodeIps, programPath, hy2Port, realityPort));
         if (auth is not null) actions.Add(AuthRule(auth));
         actions.Add(new AddRule(Prefix + "Tun", "Outbound", "Allow", LocalAddress: [TunAddress]));
         actions.Add(new AddRule(Prefix + "Loopback", "Outbound", "Allow", RemoteAddress: ["127.0.0.0/255.0.0.0"]));
         actions.Add(new AddRule(Prefix + "Dhcp", "Outbound", "Allow", Program: DhcpProgram, Service: "Dhcp", RemoteAddress: ["255.255.255.255", "LocalSubnet"], Protocol: "UDP", LocalPort: "68", RemotePort: "67"));
         actions.Add(new AddRule(Prefix + "Lan", "Outbound", "Allow", RemoteAddress: ["LocalSubnet"]));
+        if (kernelDirect) actions.Add(new AddRule(KernelDirectRule, "Outbound", "Allow", Program: programPath));
         actions.Add(new VerifyProfiles());
         actions.Add(new Audit());
         return actions.AsReadOnly();
@@ -114,7 +117,7 @@ public static class KillSwitchPlanner
         var hasAllowRules = actions.OfType<AddRule>().Any();
         var updateExistingState = hasAllowRules && !actions.OfType<SetProfileDefault>().Any() && record is null;
         // 仅指定程序模式的审计仍查询允许规则，使用只读过滤；不生成任何 Allow 操作参数。
-        var allowQuery = record is null
+        var allowQuery = record is null || actions.OfType<SetProfileDefault>().Any()
             ? "Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Direction Outbound -Action Allow | Where-Object { "
             : "Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Direction Outbound | Where-Object { [string]$_.Action -eq 'Allow' -and ";
         var script = new StringBuilder("$ErrorActionPreference = 'Stop'\n");

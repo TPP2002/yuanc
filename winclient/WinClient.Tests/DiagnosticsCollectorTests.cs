@@ -10,6 +10,20 @@ namespace WinClient.Tests;
 
 public class DiagnosticsCollectorTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BypassSnapshotOnlyExportsNonemptyRedactedList(bool present)
+    {
+        using var directory = new TempDirectory();
+        var root = Parse(await DiagnosticsCollector.CollectAsync(Sources(directory,
+            snapshot: () => new ClientSnapshot(ConnectionState.Disconnected, "", "", false)
+            { RoutingBypass = present ? [@"C:\Users\alice\App\direct.exe"] : [] })));
+        var snapshot = root["snapshot"]!.AsObject();
+        Assert.Equal(present, snapshot.ContainsKey("routing_bypass"));
+        if (present) Assert.Equal("direct.exe", snapshot["routing_bypass"]![0]!.GetValue<string>());
+        Assert.DoesNotContain("alice", root.ToJsonString());
+    }
     private static DiagnosticsSources Sources(TempDirectory directory,
         Func<ClientSnapshot>? snapshot = null, Func<IReadOnlyList<string>>? wfp = null,
         Func<IReadOnlyList<AdapterInfo>?>? adapters = null,

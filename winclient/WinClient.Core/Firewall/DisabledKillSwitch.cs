@@ -15,6 +15,7 @@ public sealed class DisabledKillSwitch(IKillSwitch inner) : IKillSwitch
     public Task ApplyAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, AuthEndpoint? auth = null) => Task.CompletedTask;
     public Task ApplyAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, int realityPort, AuthEndpoint? auth = null) => Task.CompletedTask;
     public Task ApplyAppsAsync(IReadOnlyList<string> programs) => Task.CompletedTask;
+    public Task ApplyBypassAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, int realityPort, AuthEndpoint? auth = null) => Task.CompletedTask;
     public Task ApplyAppsAsync(IReadOnlyList<string> programs, IReadOnlyList<string> filterPrograms) => Task.CompletedTask;
     public Task UpdateNodeAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port) => Task.CompletedTask;
     public Task UpdateNodeAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, int realityPort) => Task.CompletedTask;

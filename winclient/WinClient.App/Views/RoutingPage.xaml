@@ -10,6 +10,10 @@
    <RadioButton Style="{DynamicResource Yc.ChoiceCard}" GroupName="Routing" Margin="0,8,0,0" IsChecked="{Binding RoutingIsApps, Mode=TwoWay}"><StackPanel>
     <TextBlock Text="仅指定程序" FontWeight="Bold"/><TextBlock Text="只有下面列出的程序走澳洲出口,其他程序直连、不受断网保护。" FontSize="{DynamicResource Yc.FontSize.Sm}" Foreground="{DynamicResource Yc.Text2}" TextWrapping="Wrap"/>
    </StackPanel></RadioButton>
+   <RadioButton Style="{DynamicResource Yc.ChoiceCard}" GroupName="Routing" Margin="0,8,0,0" IsChecked="{Binding RoutingIsBypass, Mode=TwoWay}"><StackPanel>
+    <TextBlock Text="指定程序直连" FontWeight="Bold"/><TextBlock Text="除了下面列出的程序,其他程序都从澳洲出口上网;列出的程序不经澳洲,直接上网。澳洲线路断了,其他程序照样断网,不会改走直连。" FontSize="{DynamicResource Yc.FontSize.Sm}" Foreground="{DynamicResource Yc.Text2}" TextWrapping="Wrap"/>
+   </StackPanel></RadioButton>
+   <StackPanel Visibility="{Binding RoutingIsBypass, Converter={x:Static t:VisibilityConverter.Instance}, ConverterParameter=Invert}">
    <TextBlock Text="指定的程序" FontWeight="Bold" Margin="0,24,0,8"/>
    <TextBlock Text="同一安装目录里的程序自动算在内;升级换版本目录不用重新添加。" FontSize="{DynamicResource Yc.FontSize.Sm}" Foreground="{DynamicResource Yc.Text2}" TextWrapping="Wrap" Margin="0,0,0,8"/>
    <ItemsControl ItemsSource="{Binding RoutingApps}"><ItemsControl.ItemTemplate><DataTemplate>
@@ -33,6 +37,23 @@
     <ItemsControl ItemsSource="{Binding RoutingLearned}"><ItemsControl.ItemTemplate><DataTemplate>
      <TextBlock Text="{Binding}" ToolTip="{Binding}" FontFamily="{DynamicResource Yc.Font.Mono}" FontSize="{DynamicResource Yc.FontSize.Sm}" TextTrimming="CharacterEllipsis"/>
     </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+   </StackPanel>
+   </StackPanel>
+   <StackPanel Visibility="{Binding RoutingIsBypass, Converter={x:Static t:VisibilityConverter.Instance}}">
+    <TextBlock Text="直连的程序" FontWeight="Bold" Margin="0,24,0,8"/>
+    <TextBlock Text="同一安装目录里的程序自动算在内;它们启动的、装在别处的程序仍走澳洲出口。" FontSize="{DynamicResource Yc.FontSize.Sm}" Foreground="{DynamicResource Yc.Text2}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+    <ItemsControl ItemsSource="{Binding RoutingBypass}"><ItemsControl.ItemTemplate><DataTemplate>
+     <Border Style="{DynamicResource Yc.StatusRow}" Padding="12,4"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <c:StatusTile Tone="Info" Glyph="Check" VerticalAlignment="Center"/>
+      <TextBlock Grid.Column="1" Text="{Binding}" ToolTip="{Binding}" FontFamily="{DynamicResource Yc.Font.Mono}" FontSize="{DynamicResource Yc.FontSize.Sm}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="12,0"/>
+      <Button Grid.Column="2" Content="移除" Style="{DynamicResource Yc.Button.QuietSmall}" Click="RemoveBypass_Click"/>
+     </Grid></Border>
+    </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+    <Grid Visibility="{Binding RoutingBypass.Count, Converter={x:Static t:VisibilityConverter.Instance}, ConverterParameter=Invert}">
+     <Rectangle Stroke="{DynamicResource Yc.LineStrong}" StrokeDashArray="3 3" RadiusX="6" RadiusY="6"/>
+     <TextBlock Text="还没有直连的程序;点「添加程序…」选一个 .exe" Margin="16" FontSize="{DynamicResource Yc.FontSize.Sm}" Foreground="{DynamicResource Yc.Text3}" TextWrapping="Wrap"/>
+    </Grid>
+    <Button Content="添加程序…" Command="{Binding AddBypassAppCommand}" HorizontalAlignment="Left" Margin="0,12,0,0"/>
    </StackPanel>
   </StackPanel>
   <TextBlock Style="{DynamicResource Yc.Hint}" Foreground="{DynamicResource Yc.Warn}" Text="连接中不能改代理范围,请先在「连接」页断开。" Visibility="{Binding CanChangeRouting, Converter={x:Static t:VisibilityConverter.Instance}, ConverterParameter=Invert}"/>

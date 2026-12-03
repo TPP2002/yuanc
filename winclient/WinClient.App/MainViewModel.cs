@@ -59,7 +59,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         get => snapshot.RoutingMode == "apps";
         set { if (value && !RoutingIsApps) _ = RunAsync(() => SendAsync("set_routing", mode: "apps", apps: snapshot.RoutingApps)); }
     }
+    public bool RoutingIsBypass
+    {
+        get => snapshot.RoutingMode == "bypass";
+        set { if (value && !RoutingIsBypass) _ = RunAsync(() => SendAsync("set_routing", mode: "bypass", apps: snapshot.RoutingApps)); }
+    }
     public IReadOnlyList<string> RoutingApps => snapshot.RoutingApps;
+    public IReadOnlyList<string> RoutingBypass => snapshot.RoutingBypass;
+    private string? selectedBypassApp;
+    public string? SelectedBypassApp { get => selectedBypassApp; set { selectedBypassApp = value; Notify(); CommandManager.InvalidateRequerySuggested(); } }
     public bool RoutingChildren
     {
         get => snapshot.RoutingChildren;
@@ -75,6 +83,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool CanChangeRouting => CanUseConnection && !ShouldDisconnect;
     public ICommand AddRoutingAppCommand { get; }
     public ICommand RemoveRoutingAppCommand { get; }
+    public ICommand AddBypassAppCommand { get; }
+    public ICommand RemoveBypassAppCommand { get; }
     public bool EnvironmentEnabled
     {
         get => snapshot.EnvironmentEnabled;
@@ -188,6 +198,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         RemoveRoutingAppCommand = new AsyncCommand(() => RunAsync(() => SendAsync("set_routing", mode: snapshot.RoutingMode,
             apps: snapshot.RoutingApps.Where(path => !string.Equals(path, SelectedRoutingApp, StringComparison.OrdinalIgnoreCase)).ToArray())),
             () => CanChangeRouting && SelectedRoutingApp is not null);
+        AddBypassAppCommand = new AsyncCommand(() => RunAsync(async () =>
+        {
+            var path = chooseProgram();
+            if (!string.IsNullOrWhiteSpace(path)) await SendAsync("set_routing", mode: snapshot.RoutingMode, apps: snapshot.RoutingApps, bypass: [.. snapshot.RoutingBypass, path]);
+        }), () => CanChangeRouting);
+        RemoveBypassAppCommand = new AsyncCommand(() => RunAsync(() => SendAsync("set_routing", mode: snapshot.RoutingMode,
+            apps: snapshot.RoutingApps, bypass: snapshot.RoutingBypass.Where(path => !string.Equals(path, SelectedBypassApp, StringComparison.OrdinalIgnoreCase)).ToArray())),
+            () => CanChangeRouting && SelectedBypassApp is not null);
         CheckUpdateCommand = new AsyncCommand(() => RunAsync(() => SendAsync("check_update")), () => CanUseConnection);
         RedeemCommand = new AsyncCommand(() => RunAsync(async () =>
         { await SendAsync("redeem", Code); Code = ""; }), () => CanUseConnection);
@@ -341,9 +359,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public Task ConnectFromTrayAsync() => CanUseConnection ? RunAsync(() => SendAsync("connect")) : Task.CompletedTask;
     public Task DisconnectFromTrayAsync() => CanUseConnection ? RunAsync(() => SendAsync("disconnect")) : Task.CompletedTask;
     private async Task SendAsync(string op, string? code = null, string? pairingJson = null, bool? enabled = null,
-        string? mode = null, string[]? apps = null, bool? children = null)
+        string? mode = null, string[]? apps = null, bool? children = null, string[]? bypass = null)
     {
-        var response = await (client ?? throw new IOException()).SendAsync(op, code, pairingJson, lifetime.Token, enabled, mode, apps, children);
+        var response = await (client ?? throw new IOException()).SendAsync(op, code, pairingJson, lifetime.Token, enabled, mode, apps, children, bypass);
         if (response.Snapshot is not null) UpdateProtocol(response.Snapshot);
         if (!response.Ok)
         {
@@ -522,11 +540,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         RefreshUpdateIndicator();
         Notify(nameof(EnvironmentEnabled)); Notify(nameof(EnvironmentBadgeText)); Notify(nameof(SelfCheckStatus)); Notify(nameof(SelfCheckTone));
         Notify(nameof(ConnectionDisabledReason)); Notify(nameof(PairingDisabledReason)); Notify(nameof(ClearPairingDisabledReason));
-        Notify(nameof(RoutingIsGlobal)); Notify(nameof(RoutingIsApps));
+        Notify(nameof(RoutingIsGlobal)); Notify(nameof(RoutingIsApps)); Notify(nameof(RoutingIsBypass)); Notify(nameof(RoutingBypass));
         Notify(nameof(RoutingApps)); Notify(nameof(CanChangeRouting));
         Notify(nameof(RoutingChildren)); Notify(nameof(RoutingLearned));
         if (selectedRoutingApp is not null && !RoutingApps.Contains(selectedRoutingApp)) selectedRoutingApp = null;
         Notify(nameof(SelectedRoutingApp));
+        if (selectedBypassApp is not null && !RoutingBypass.Contains(selectedBypassApp)) selectedBypassApp = null;
+        Notify(nameof(SelectedBypassApp));
         if (observedSelfCheckStatus != SelfCheckStatus)
         {
             observedSelfCheckStatus = SelfCheckStatus;

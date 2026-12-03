@@ -2,21 +2,28 @@ using System.Text.Json;
 
 namespace WinClient.Core.Client;
 
-public enum RoutingMode { Global, Apps }
+public enum RoutingMode { Global, Apps, Bypass }
 
 public sealed record RoutingPolicy(RoutingMode Mode, IReadOnlyList<string> Apps)
 {
     public bool IncludeChildren { get; init; } = true;
+    public IReadOnlyList<string> Bypass { get; init; } = [];
     public static RoutingPolicy Global => new(RoutingMode.Global, []);
 
-    public static RoutingPolicy Create(string mode, IEnumerable<string> apps, bool includeChildren = true)
+    public static RoutingPolicy Create(string mode, IEnumerable<string> apps, bool includeChildren = true, IEnumerable<string>? bypass = null)
     {
         var parsed = mode?.ToLowerInvariant() switch
         {
             "global" => RoutingMode.Global,
             "apps" => RoutingMode.Apps,
-            _ => throw new ArgumentException("代理范围只能是全部流量或仅指定程序。")
+            "bypass" => RoutingMode.Bypass,
+            _ => throw new ArgumentException("代理范围只能是全部流量、仅指定程序或指定程序直连。")
         };
+        return new(parsed, Validate(apps)) { IncludeChildren = includeChildren, Bypass = Validate(bypass ?? []) };
+    }
+
+    private static string[] Validate(IEnumerable<string> apps)
+    {
         var paths = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var value in apps)
@@ -29,7 +36,7 @@ public sealed record RoutingPolicy(RoutingMode Mode, IReadOnlyList<string> Apps)
             if (seen.Add(path)) paths.Add(path);
             if (paths.Count > 32) throw new ArgumentException("最多选择 32 个程序。");
         }
-        return new(parsed, paths.ToArray()) { IncludeChildren = includeChildren };
+        return paths.ToArray();
     }
 }
 
@@ -54,7 +61,8 @@ public sealed class RoutingSettingsStore(string? runRoot = null) : IRoutingSetti
                 var root = json.RootElement;
                 return RoutingPolicy.Create(root.GetProperty("mode").GetString()!,
                     root.GetProperty("apps").EnumerateArray().Select(item => item.GetString()!),
-                    !root.TryGetProperty("children", out var children) || children.GetBoolean());
+                    !root.TryGetProperty("children", out var children) || children.GetBoolean(),
+                    root.TryGetProperty("bypass", out var bypass) ? bypass.EnumerateArray().Select(item => item.GetString()!).ToArray() : []);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
                 InvalidOperationException or ArgumentException or KeyNotFoundException)
@@ -66,10 +74,10 @@ public sealed class RoutingSettingsStore(string? runRoot = null) : IRoutingSetti
     {
         var mode = policy.Mode switch
         {
-            RoutingMode.Global => "global", RoutingMode.Apps => "apps",
-            _ => throw new ArgumentException("代理范围只能是全部流量或仅指定程序。")
+            RoutingMode.Global => "global", RoutingMode.Apps => "apps", RoutingMode.Bypass => "bypass",
+            _ => throw new ArgumentException("代理范围只能是全部流量、仅指定程序或指定程序直连。")
         };
-        var valid = RoutingPolicy.Create(mode, policy.Apps, policy.IncludeChildren);
+        var valid = RoutingPolicy.Create(mode, policy.Apps, policy.IncludeChildren, policy.Bypass);
         lock (gate)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -78,8 +86,13 @@ public sealed class RoutingSettingsStore(string? runRoot = null) : IRoutingSetti
             {
                 using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
-                    if (valid.IncludeChildren) JsonSerializer.Serialize(stream, new { mode, apps = valid.Apps });
-                    else JsonSerializer.Serialize(stream, new { mode, apps = valid.Apps, children = false });
+                    if (valid.Bypass.Count == 0)
+                    {
+                        if (valid.IncludeChildren) JsonSerializer.Serialize(stream, new { mode, apps = valid.Apps });
+                        else JsonSerializer.Serialize(stream, new { mode, apps = valid.Apps, children = false });
+                    }
+                    else if (valid.IncludeChildren) JsonSerializer.Serialize(stream, new { mode, apps = valid.Apps, bypass = valid.Bypass });
+                    else JsonSerializer.Serialize(stream, new { mode, apps = valid.Apps, children = false, bypass = valid.Bypass });
                     stream.Flush(true);
                 }
                 File.Move(temporary, path, overwrite: true);

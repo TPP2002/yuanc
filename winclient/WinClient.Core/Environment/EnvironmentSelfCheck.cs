@@ -140,6 +140,18 @@ public static class EnvironmentSelfCheck
             items.Add(scoped with { Detail = "仅指定程序模式:" + scoped.Detail });
             items.Add(new("ipv6_direct", "IPv6 已封堵", "跳过", "仅指定程序模式不检测整机 IPv6;指定程序的 IPv6 已由配置与防火墙阻断"));
         }
+        else if (input.Routing.Mode == RoutingMode.Bypass)
+        {
+            var check = Policy("no_direct_path", "配置无直连路径",
+                ("route.final", Text(Property(route, "final")) == "proxy"),
+                ("route.rules IPv6 阻断", rules.ValueKind == JsonValueKind.Array && rules.EnumerateArray().Any(rule =>
+                    Property(rule, "ip_version") is var version && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out var n) && n == 6 && Text(Property(rule, "action")) == "reject")),
+                ("dns.servers detour", servers.ValueKind == JsonValueKind.Array && servers.EnumerateArray().All(server => Text(Property(server, "detour")) == "proxy")),
+                ("outbounds direct 只限鉴权与直连名单", DirectOnlyForBypass(outbounds, rules, input)));
+            items.Add(check with { Detail = "指定程序直连模式:" + check.Detail });
+            items.Add(new("ipv6_direct", "IPv6 已封堵", input.Ipv6Reachable is null ? "无法核验" : input.Ipv6Reachable.Value ? "未通过" : "通过",
+                input.Ipv6Reachable is null ? "未取得 IPv6 探测结果" : input.Ipv6Reachable.Value ? "IPv6 可直连,可能泄漏" : "固定 IPv6 地址未能建立连接"));
+        }
         else
         {
         items.Add(Policy("no_direct_path", "配置无直连路径",
@@ -247,6 +259,28 @@ public static class EnvironmentSelfCheck
                 && SingleString(rule, "ip_cidr", auth.Address + "/32")
                 && Property(rule, "port") is var ports && ports.ValueKind == JsonValueKind.Array && ports.GetArrayLength() == 1
                 && ports[0].ValueKind == JsonValueKind.Number && ports[0].TryGetInt32(out var port) && port == auth.Port);
+    }
+
+    private static bool DirectOnlyForBypass(JsonElement outbounds, JsonElement rules, SelfCheckInput input)
+    {
+        if (outbounds.ValueKind != JsonValueKind.Array || rules.ValueKind != JsonValueKind.Array || string.IsNullOrEmpty(input.ServiceProcessPath)) return false;
+        if (outbounds.EnumerateArray().Any(value => Text(Property(value, "type")) == "direct" && Text(Property(value, "tag")) != "direct")) return false;
+        var expected = (input.AppPatterns ?? input.Routing.Bypass.Select(RoutingRenderer.PathPattern).ToArray()).ToHashSet(StringComparer.Ordinal);
+        if (expected.Count == 0) return false;
+        var list = rules.EnumerateArray().ToArray();
+        bool Matching(JsonElement rule, string outbound, HashSet<string> patterns) => rule.ValueKind == JsonValueKind.Object
+            && rule.EnumerateObject().Count() == 2 && Text(Property(rule, "outbound")) == outbound
+            && Property(rule, "process_path_regex") is var paths && paths.ValueKind == JsonValueKind.Array
+            && paths.EnumerateArray().All(p => p.ValueKind == JsonValueKind.String)
+            && paths.EnumerateArray().Select(p => p.GetString()!).ToHashSet(StringComparer.Ordinal).SetEquals(patterns);
+        var firstList = Array.FindIndex(list, rule => Matching(rule, "direct", expected));
+        if (firstList < 0 || !list.Take(firstList).Any(rule => Matching(rule, "proxy", [RoutingRenderer.PathPattern(input.ServiceProcessPath)]))) return false;
+        foreach (var rule in list.Where(rule => Text(Property(rule, "outbound")) == "direct"))
+        {
+            if (Matching(rule, "direct", expected)) continue;
+            if (input.Auth is null || !DirectOnlyForAuth(outbounds, JsonSerializer.SerializeToElement(new[] { rule }), input.Auth, input.ServiceProcessPath)) return false;
+        }
+        return true;
     }
 
     private static string? Value(IReadOnlyDictionary<string, string?> values, string key) => values.TryGetValue(key, out var value) ? value : null;

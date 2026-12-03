@@ -232,6 +232,101 @@ public sealed class ControllerTests
         public void Write(RoutingPolicy policy) { Writes++; Policy = policy; }
     }
     [Fact]
+    public async Task BypassEmptyListRejectsConnection()
+    {
+        var order = new List<string>();
+        var routing = new MemoryRouting { Policy = RoutingPolicy.Create("bypass", []) };
+        using var controller = new ClientController(new PairingSessionSource(PairingTests.ValidPairing()), new Firewall(order),
+            new Tunnel(order), Path.GetFullPath("fake.exe"), TestData.Device, routingSettings: routing);
+        await controller.ConnectAsync();
+        Assert.Empty(order);
+        Assert.Equal("指定程序直连模式至少要选一个程序,请先添加程序或切回全部流量。", controller.Snapshot.Message);
+    }
+
+    [Fact]
+    public async Task BypassConnectAppliesAndRenders()
+    {
+        var order = new List<string>();
+        var routing = new MemoryRouting { Policy = RoutingPolicy.Create("bypass", [], bypass: [RoutingTests.Chrome]) };
+        var tunnel = new Tunnel(order);
+        using var controller = new ClientController(new PairingSessionSource(PairingTests.ValidPairing()), new Firewall(order), tunnel,
+            Path.GetFullPath("fake.exe"), TestData.Device, routingSettings: routing, serviceProcessPath: RoutingTests.Service);
+        await controller.ConnectAsync();
+        Assert.Contains("apply-bypass", order);
+        Assert.Equal("bypass", controller.Snapshot.RoutingMode);
+        Assert.Equal(new[] { RoutingTests.Chrome }, controller.Snapshot.RoutingBypass);
+        var rules = tunnel.Config.GetProperty("route").GetProperty("rules");
+        Assert.Equal("direct", rules[rules.GetArrayLength() - 1].GetProperty("outbound").GetString());
+    }
+
+    [Fact]
+    public async Task BypassSetRoutingPreservesListAndRejectsOwnDirectory()
+    {
+        var order = new List<string>();
+        var routing = new MemoryRouting { Policy = RoutingPolicy.Create("bypass", [], bypass: [RoutingTests.Chrome]) };
+        var kernel = Path.Combine(Path.GetTempPath(), "YuanC-bin", "sing-box.exe");
+        using var controller = new ClientController(new PairingSessionSource(PairingTests.ValidPairing()), new Firewall(order),
+            new Tunnel(order), kernel, TestData.Device, routingSettings: routing, serviceProcessPath: RoutingTests.Service);
+        await controller.SetRoutingAsync("global", []);
+        Assert.Equal(new[] { RoutingTests.Chrome }, routing.Policy.Bypass);
+        Assert.Equal(1, routing.Writes);
+        await controller.SetRoutingAsync("bypass", [], bypass: [Path.Combine(Path.GetDirectoryName(kernel)!, "child", "app.exe")]);
+        Assert.Equal(1, routing.Writes);
+        Assert.Equal("不能把本软件自己的程序加进直连名单。", controller.Snapshot.Message);
+        var sibling = Path.Combine(Path.GetTempPath(), "YuanC-bin-extra", "app.exe");
+        await controller.SetRoutingAsync("bypass", [], bypass: [sibling]);
+        Assert.Equal(2, routing.Writes);
+        Assert.Equal("代理范围已更新:除 1 个指定程序外都走澳洲出口", controller.Snapshot.Message);
+    }
+
+    [Fact]
+    public async Task BypassPatrolRepairsMissingKernelRule()
+    {
+        var order = new List<string>();
+        var timers = new Timers();
+        var firewall = new Firewall(order);
+        firewall.PatrolResults.Enqueue(new PatrolReport([], [], [KillSwitchPlanner.KernelDirectRule]));
+        var routing = new MemoryRouting { Policy = RoutingPolicy.Create("bypass", [], bypass: [RoutingTests.Chrome]) };
+        using var controller = new ClientController(new PairingSessionSource(PairingTests.ValidPairing()), firewall,
+            new Tunnel(order), Path.GetFullPath("fake.exe"), TestData.Device, timers.Delay, routingSettings: routing,
+            serviceProcessPath: RoutingTests.Service) { DelayWithPurposeAsync = timers.Delay };
+        controller.Changed += _ => Interlocked.Increment(ref timers.Published);
+        await controller.ConnectAsync();
+        await FireAndPublish(controller, timers, "巡检", TimeSpan.FromSeconds(60));
+        Assert.Contains(KillSwitchPlanner.KernelDirectRule, Assert.Single(firewall.PatrolCalls));
+        Assert.True(Assert.Single(firewall.EnforceDefaultCalls));
+        Assert.Equal(2, order.Count(x => x == "apply-bypass"));
+    }
+
+    [Fact]
+    public async Task BypassRejectsDifferentRecoveryMode()
+    {
+        var order = new List<string>();
+        var routing = new MemoryRouting { Policy = RoutingPolicy.Create("bypass", [], bypass: [RoutingTests.Chrome]) };
+        using var controller = new ClientController(new PairingSessionSource(PairingTests.ValidPairing()),
+            new Firewall(order) { HasPendingState = true, PendingMode = "global" }, new Tunnel(order),
+            Path.GetFullPath("fake.exe"), TestData.Device, routingSettings: routing);
+        await controller.ConnectAsync();
+        Assert.Empty(order);
+        Assert.Contains("不一致", controller.Snapshot.Message);
+    }
+
+    [Fact]
+    public async Task BypassReaperPolicyKeepsKernelConnections()
+    {
+        var order = new List<string>();
+        var reaper = new FakeReaper(order);
+        var routing = new MemoryRouting { Policy = RoutingPolicy.Create("bypass", [], bypass: [RoutingTests.Chrome]) };
+        using var controller = new ClientController(new PairingSessionSource(PairingTests.ValidPairing()), new Firewall(order),
+            new Tunnel(order), Path.GetFullPath("fake.exe"), TestData.Device, routingSettings: routing,
+            serviceProcessPath: RoutingTests.Service, reaper: reaper);
+        await controller.ConnectAsync();
+        var policy = Assert.Single(reaper.Policies);
+        Assert.True(policy.KernelDirect);
+        Assert.False(policy.AppsMode);
+        Assert.Empty(policy.Apps);
+    }
+    [Fact]
     public async Task RoutingChildrenSettingIsPreservedUnlessExplicitlyChanged()
     {
         var order = new List<string>();
@@ -2932,6 +3027,8 @@ public sealed class ControllerTests
 
     private sealed class Firewall(List<string> order) : IKillSwitch
     {
+        public Task ApplyBypassAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, int realityPort, AuthEndpoint? auth = null)
+        { order.Add("apply-bypass"); return Task.CompletedTask; }
         public Action? OnApplyApps { get; set; }
         public Action<IReadOnlyList<string>>? OnExtend { get; set; }
         public void ExtendApps(IReadOnlyList<string> programs) => OnExtend?.Invoke(programs);

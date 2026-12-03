@@ -21,6 +21,7 @@ public static class RoutingRenderer
         return escaped.ToString();
     }
 
+    /// <param name="appPatterns">当前模式名单的匹配式；未提供时使用所选程序路径。</param>
     public static JsonElement Render(JsonElement configuration, RoutingPolicy routing, string serviceProcessPath, AuthEndpoint? auth = null,
         IReadOnlyList<string>? appPatterns = null, string? learnedRuleSetPath = null)
     {
@@ -31,6 +32,26 @@ public static class RoutingRenderer
         if (root["outbounds"] is not JsonArray outbounds) throw new InvalidDataException("服务器配置缺少出站设置。");
         if (!outbounds.OfType<JsonObject>().Any(outbound => Text(outbound["tag"]) == "direct"))
             outbounds.Add(new JsonObject { ["type"] = "direct", ["tag"] = "direct" });
+        if (routing.Mode == RoutingMode.Bypass)
+        {
+            if (root["dns"] is not JsonObject dns) throw new InvalidDataException("服务器配置缺少 DNS 设置。");
+            if (dns["servers"] is not JsonArray servers || servers.Any(server => server is not JsonObject obj || Text(obj["detour"]) != "proxy"))
+                throw new InvalidDataException("服务器配置里有不经隧道的域名服务器,无法启用指定程序直连模式。");
+            var patterns = (appPatterns ?? routing.Bypass.Select(PathPattern).ToArray())
+                .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
+            if (patterns.Length == 0) throw new InvalidDataException("指定程序直连模式至少要选一个程序。");
+            var previous = (route["rules"] as JsonArray)?.ToArray() ?? [];
+            var leading = previous.TakeWhile(rule => rule is JsonObject obj && Text(obj["action"]) == "sniff").Count();
+            var rules = new JsonArray();
+            foreach (var rule in previous.Take(leading)) rules.Add(rule?.DeepClone());
+            if (auth is not null) rules.Add(AuthDirectRule(serviceProcessPath, auth));
+            foreach (var rule in previous.Skip(leading))
+                if (rule is not JsonObject obj || Text(obj["outbound"]) != "direct") rules.Add(rule?.DeepClone());
+            rules.Add(new JsonObject { ["process_path_regex"] = Strings([PathPattern(serviceProcessPath)]), ["outbound"] = "proxy" });
+            rules.Add(new JsonObject { ["process_path_regex"] = Strings(patterns), ["outbound"] = "direct" });
+            route["rules"] = rules;
+            route["final"] = "proxy";
+        }
         if (routing.Mode == RoutingMode.Apps)
         {
         if (root["dns"] is not JsonObject dns) throw new InvalidDataException("服务器配置缺少 DNS 设置。");
