@@ -1,8 +1,15 @@
 package com.yuanc.client.core.pairing
 
 import kotlinx.serialization.json.*
+import com.yuanc.client.core.logging.RedactingLog
+import com.yuanc.client.core.net.Ipv4
 
 class PairingFile(val rawJson: String, val node: NodeInfo, val displayName: String, val warning: String?) {
+    fun registerSecrets(log: RedactingLog) {
+        log.registerSecret(node.uuid)
+        log.registerSecret(node.hy2Password)
+        if (node.hy2ObfsPassword.isNotEmpty()) log.registerSecret(node.hy2ObfsPassword)
+    }
     companion object {
         private const val malformed = "配对文件格式不正确或缺少必填字段，请重新导出。"
         private fun fail(message: String): Nothing = throw PairingFormatException(message)
@@ -44,8 +51,7 @@ class PairingFile(val rawJson: String, val node: NodeInfo, val displayName: Stri
                 if (!n.containsKey("hy2_server_name") || serverName == null || serverName.length > 253 || !matches(serverName,"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")) fail("备用线路证书名称必须是合法主机名。")
                 if (!n.containsKey("hy2_certificate") || cert == null || cert.size < 3 || cert.any { it.isNullOrBlank() || '\n' in it || '\r' in it } || cert.first() != "-----BEGIN CERTIFICATE-----" || cert.last() != "-----END CERTIFICATE-----") fail("备用线路证书必须为非空的逐行文本，并含正确的证书起止标记。")
             }
-            val parts=host?.split('.')
-            if (parts == null || parts.size != 4 || parts.any { !Regex("(?:0|[1-9][0-9]{0,2})").matches(it) || (it.toIntOrNull() ?: 256) > 255 }) fail("出口地址必须是四段数字地址。")
+            if (host == null || !Ipv4.isCanonical(host)) fail("出口地址必须是四段数字地址。")
             if (realityPort !in 1..65535 || hy2Port !in 1..65535) fail("出口端口必须在 1 到 65535 之间。")
             if (!matches(publicKey,"[A-Za-z0-9_-]{43}")) fail("配对公钥格式不正确。")
             if (!matches(shortId,"[0-9A-Fa-f]{2,16}")) fail("配对短标识格式不正确。")

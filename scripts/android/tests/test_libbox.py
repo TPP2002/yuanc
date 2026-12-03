@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 
 import build_libbox
+import gradle
 import pytest
 import toolchain
 
@@ -132,6 +133,7 @@ def test_ensure(tmp_path, monkeypatch):
         ('ndk', '28', {'top/source.properties': 'Pkg.Revision = 28\n'}),
         ('platform', '35', {'top/source.properties': 'AndroidVersion.ApiLevel=35\n',
                              'top/android.jar': ''}),
+        ('buildTools', '35.0.0', {'top/source.properties': 'Pkg.Revision=35.0.0\n'}),
     ]:
         src = tmp_path / f'{name}.zip'
         archive(src, files)
@@ -141,7 +143,7 @@ def test_ensure(tmp_path, monkeypatch):
     items['sdkLicense'] = 'abc'
     result = toolchain.ensure({'toolchain': items})
     for path in (result.root, result.go_root, result.sdk_root, result.ndk_root,
-                 result.platform_dir, result.gopath, result.gocache):
+                 result.platform_dir, result.build_tools, result.gopath, result.gocache):
         assert path.exists()
     monkeypatch.setattr(toolchain.urllib.request, 'urlopen', lambda *a, **k: pytest.fail('download'))
     toolchain.ensure({'toolchain': items})
@@ -166,3 +168,55 @@ def test_aar_missing_abi(tmp_path):
     archive(path, {'classes.jar': '', 'jni/arm64-v8a/libbox.so': ''})
     with pytest.raises(toolchain.ToolchainError, match='jni/x86_64/libbox.so'):
         build_libbox.validate_aar(path, 'android/arm64,android/amd64')
+
+
+def test_build_tools_marker(tmp_path):
+    marker = toolchain.component_marker('buildTools', '35.0.0')
+    props = tmp_path / 'source.properties'
+    props.write_text('# Pkg.Revision=35.0.0\nPkg.Revision=34.0.0\n')
+    assert not marker(tmp_path)
+    props.write_text('# Pkg.Revision=34.0.0\nPkg.Revision=35.0.0\n')
+    assert marker(tmp_path)
+
+
+def test_libbox_key():
+    lock = toolchain.load_lock()
+    key = build_libbox.libbox_key(lock, 'android/arm')
+    assert key == build_libbox.libbox_key(lock, 'android/arm')
+    assert key != build_libbox.libbox_key(lock, 'android/arm64')
+    lock['singbox']['commit'] = 'different'
+    assert key != build_libbox.libbox_key(lock, 'android/arm')
+
+
+def test_ensure_aar(tmp_path, monkeypatch):
+    lock = toolchain.load_lock()
+    tc = type('TC', (), {'root': tmp_path})()
+    out = tmp_path / 'out' / 'libbox.aar'
+    key = build_libbox.libbox_key(lock, lock['singbox']['platforms'])
+    out.parent.mkdir()
+    out.write_bytes(b'existing')
+    out.with_name('libbox.key').write_text(key)
+    calls = []
+    monkeypatch.setattr(build_libbox, 'build', lambda *args: calls.append(args))
+    build_libbox.ensure_aar(lock, tc, None, out)
+    assert out.read_bytes() == b'existing' and not calls
+    out.with_name('libbox.key').write_text('old')
+    cached = tmp_path / 'artifacts' / f'libbox-{key}.aar'
+    cached.parent.mkdir()
+    cached.write_bytes(b'cached')
+    build_libbox.ensure_aar(lock, tc, None, out)
+    assert out.read_bytes() == b'cached' and not calls
+    assert out.with_name('libbox.key').read_text() == key
+    cached.unlink()
+    out.unlink()
+    build_libbox.ensure_aar(lock, tc, None, out)
+    assert len(calls) == 1
+
+
+def test_gradle_env(tmp_path):
+    names = ('ANDROID_SDK_ROOT', 'ANDROID_NDK_HOME', 'ANDROID_NDK_ROOT', 'NDK')
+    tc = type('TC', (), {'sdk_root': tmp_path / 'sdk'})()
+    env = gradle.gradle_env(dict.fromkeys(names, 'old'), tc, tmp_path / 'jdk')
+    assert all(name not in env for name in names)
+    assert env['ANDROID_HOME'] == str(tc.sdk_root)
+    assert env['JAVA_HOME'] == str(tmp_path / 'jdk')
