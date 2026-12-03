@@ -29,8 +29,9 @@ public sealed class FirewallServiceStoppedTests
     private static string Script(IReadOnlyList<FirewallAction> actions, string directory) =>
         KillSwitchPlanner.ToPowerShellScript(actions, Path.Combine(directory, "killswitch-state.json"), Path.Combine(directory, "firewall-audit.json"));
 
+    // 撤销、换节点、换登录放行、巡检、降级恢复的脚本也查服务,由 FirewallFilterOnlyTests 管。
     [Fact]
-    public void OnlyApplyScriptsCheckServiceBeforeReadingProfiles()
+    public void ApplyScriptsCheckServiceBeforeReadingProfiles()
     {
         foreach (var actions in ApplyPlans())
         {
@@ -39,8 +40,6 @@ public sealed class FirewallServiceStoppedTests
             Assert.True(check >= 0, "套用脚本里没有服务检查");
             Assert.True(check < script.IndexOf("Get-NetFirewallProfile", StringComparison.Ordinal), "服务检查要在读配置档之前");
         }
-        Assert.DoesNotContain("YUANC-FW-SERVICE=", Script(KillSwitchPlanner.Plan([], "", "", 0, KillSwitchMode.Remove), "run"));
-        Assert.DoesNotContain("YUANC-FW-SERVICE=", Script(KillSwitchPlanner.UpdateNode(Ips, ProgramPath, 8443), "run"));
     }
 
     [Theory]
