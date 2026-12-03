@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-FW-FILTER-ONLY-1204",
+  "slug": "yc-fw-filter-only-1204",
+  "title": "Windows 防火墙服务没在运行、系统过滤层还在时照常连接,撤销等服务恢复后补做还原",
+  "goal": "一、要解决什么\n\n卡:WINCLIENT-FW-FILTER-ONLY-1204。\n\n2026-12-04 一台电脑上 Windows 防火墙服务 MpsSvc 卡在 StopPending(正在停止),第一次点连接就失败。上一张单(PR 147)让客户端点明原因并拒绝连接。负责人要求适配:换到别的电脑上也得能用,不能一碰到这种情况就连不上。\n\n断网保护有两道整机拦截:Windows 防火墙规则(靠 MpsSvc)和系统过滤层(WFP,靠 BFE,不靠 MpsSvc)。全部流量模式下过滤层只放行回环、隧道地址、局域网、DHCP、节点、登录服务器和直连名单里的内核,其余出站(含物理网卡的 53 端口)全拦,比防火墙那道还严;按程序模式下过滤层按连带程序拦,覆盖的程序比防火墙规则多。所以防火墙服务停着、过滤层装上了时,「隧道断了直连为零」照样成立,可以照常连接,只是要告诉用户现在只靠过滤层。\n\n做法:\n1. 所有动系统防火墙的脚本(全部流量套用、按程序套用、换节点、换登录放行、撤销、降级恢复、两种巡检)一开头先查 MpsSvc:不是 Running(查不到记作 Missing)就打一行 YUANC-FW-SERVICE=<状态>,以退出码 4 退出,系统一处不改。查服务的两句提成常量 KillSwitchPlanner.ServiceCheck。\n2. 套用、换节点遇到退出码 4:过滤层在(有过滤层引擎、没有 wfp-off 开关、这次装成功)就不抛错,照常连接,写标记文件 run/killswitch-filter-only.json(模式、服务状态、时间、节点和登录服务器两类放行);过滤层不在才照旧抛 FirewallServiceStoppedException 拒连。标记在、恢复记录不在时,换节点不跑脚本,只重装过滤层并更新标记。两道都套上时删标记。\n3. 有标记时 HasPendingState 为真;没有恢复记录时 PendingMode 和换登录放行都从标记读。后台服务重启照旧接回保护。\n4. 巡检:只有标记、没有恢复记录时不跑巡检脚本(没有快照不能动防火墙),只跑查服务的小脚本 ServiceStatusScript。服务还停着:报告为空,标记里的状态跟着更新;服务回来了:报告里加 ServiceBackMarker,控制器照「规则缺失」重新套用一次,这次两道都套上。有恢复记录时照常跑巡检脚本:退出码 4 且过滤层在就转成只靠过滤层,过滤层不在就抛 FirewallServiceStoppedException;之后服务回来同样加 ServiceBackMarker。\n5. 撤销遇到退出码 4:过滤层和兜底路由照旧撤掉。有恢复记录时提示 RestoreDeferredWarning、恢复日志记一行,后台每 60 秒重试一次还原脚本,服务回来后还原成功或失败都停;没有恢复记录(这次压根没改过防火墙)就当撤销成功。启动恢复同理,还原脚本退出码 4 时不再走降级恢复。新的套用会取消还在等的补做还原。\n6. 控制器:套用后发现只靠过滤层,提示 FilterOnlyMessage、保护状态写 FilterOnlyGuardStatus、连接记录写一行;巡检时服务状态变了就换提示;服务回来,保护状态写「Windows 防火墙服务已恢复，断网保护的两道拦截都已套上」,提示沿用「断网保护已重新生效。」;巡检里两道都不在时,提示用 FirewallServiceStoppedException 的原话;撤销要等补做时,连接记录写 RestoreDeferredJournal。\n7. 不自动启动或重启 MpsSvc,不碰 BFE。\n\n改三个产品文件,写出两个测试文件(用命令写出,不手写)。\n\n二、三个产品文件怎么改\n\n下面每一处的代码照抄:一句一行,不拆行、不合并、不改名字、不加别的代码。缩进随意;空行随意加;注释随意加,但要单独占一行、以 // 开头(不要写在代码行的末尾)。「这一行」指改动前文件里去掉缩进后正好是这句话的那一行;每个文件里的各处按字母次序改,改到这一处时这一行在文件里只出现一次(写明「每一处」的除外)。代码里的 \\n 是 C# 字符串里的换行符,照抄。\n\n(1) winclient/WinClient.Core/Firewall/KillSwitchPlanner.cs(除下面写明换掉、删掉的两行以外只加行)\n\na) 快照块里原来的第一句服务检查换成常量。找到这一行:\n      script.AppendLine(\"$fwService = try { [string](Get-Service -Name MpsSvc -ErrorAction Stop).Status } catch { 'Missing' }\");\n   把它换成这 1 行:\n      script.Append(ServiceCheck);\n\nb) 快照块里原来的第二句服务检查删掉。找到这一行:\n      script.AppendLine(\"if ($fwService -ne 'Running') { Write-Output ('YUANC-FW-SERVICE=' + $fwService); exit 4 }\");\n   把它删掉。\n\nc) 服务检查提成常量。找到这一行:\n      public const string KernelDirectRule = Prefix + \"KernelDirect\";\n   在它后面加 3 行:\n      public const string ServiceCheck =\n      \"$fwService = try { [string](Get-Service -Name MpsSvc -ErrorAction Stop).Status } catch { 'Missing' }\\n\" +\n      \"if ($fwService -ne 'Running') { Write-Output ('YUANC-FW-SERVICE=' + $fwService); exit 4 }\\n\";\n\nd) 换节点、换登录放行、撤销三种脚本的服务检查。找到这一行:\n      if (updateExistingState)\n   在它前面加 1 行:\n      if (updateExistingState || actions.OfType<RestoreProfileDefault>().Any()) script.Append(ServiceCheck);\n\ne) 降级恢复脚本开头查服务。找到这一行:\n      case RecoverFallback:\n   在它后面加 1 行:\n      script.Append(ServiceCheck);\n\nf) 按程序模式巡检脚本开头查服务。找到这一行:\n      case Patrol appsPatrol when !appsPatrol.EnforceDefaultBlock:\n   在它后面加 1 行:\n      script.Append(ServiceCheck);\n\ng) 全部流量模式巡检脚本开头查服务。找到这一行:\n      case Patrol patrol:\n   在它后面加 1 行:\n      script.Append(ServiceCheck);\n\n(2) winclient/WinClient.Core/Firewall/KillSwitchApplier.cs(除下面写明换掉的行以外只加行)\n\na) 接口加一个默认成员。找到这一行:\n      string? LastRemoveWarning => null;\n   在它后面加 1 行:\n      string? FilterOnlyStatus => null;\n\nb) 三个常量。找到这一行:\n      public const string ServiceStatusPrefix = \"YUANC-FW-SERVICE=\";\n   在它后面加 3 行:\n      public const string ServiceBackMarker = \"YuanC-FW-Service\";\n      public const string RestoreDeferredWarning = \"Windows 防火墙服务没在运行，系统防火墙里本软件改过的设置暂时还原不了，服务恢复后自动还原；上不了网就重启电脑。\";\n      public const string ServiceStatusScript = \"$ErrorActionPreference = 'Stop'\\n\" + KillSwitchPlanner.ServiceCheck + \"Write-Output ('YUANC-FW-SERVICE=' + $fwService)\\nexit 0\\n\";\n\nc) 补做还原的等待间隔(测试可换)与后台任务。找到这一行:\n      internal TimeSpan ScriptTimeout { get; init; } = TimeSpan.FromSeconds(180);\n   在它后面加 2 行:\n      internal Func<Task> RestoreRetryDelay { get; init; } = () => Task.Delay(TimeSpan.FromSeconds(60));\n      private Task? restoreRetry;\n\nd) 有无待恢复状态、标记文件路径、补做标志、过滤层在不在、只靠过滤层时的服务状态。找到这一行:\n      public bool HasPendingState => File.Exists(StatePath);\n   把它换成这 18 行:\n      public bool HasPendingState => File.Exists(StatePath) || File.Exists(FilterOnlyPath);\n      public string FilterOnlyPath { get; }\n      public bool RestoreDeferred { get; private set; }\n      private bool FilterGateAvailable => wfp is not null && !File.Exists(wfpOffPath);\n      public string? FilterOnlyStatus\n      {\n      get\n      {\n      try\n      {\n      if (!File.Exists(FilterOnlyPath)) return null;\n      using var json = JsonDocument.Parse(File.ReadAllText(FilterOnlyPath));\n      return json.RootElement.TryGetProperty(\"status\", out var status) && status.ValueKind == JsonValueKind.String ? status.GetString() : \"\";\n      }\n      catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)\n      { return \"\"; }\n      }\n      }\n\ne) 待恢复模式:没有恢复记录时读标记。找到这一行:\n      using var json = JsonDocument.Parse(File.ReadAllText(StatePath));\n   把它换成这 1 行:\n      using var json = JsonDocument.Parse(File.ReadAllText(File.Exists(StatePath) ? StatePath : FilterOnlyPath));\n\nf) 构造函数里定标记文件路径。找到这一行:\n      StatePath = Path.Combine(runDirectory, \"killswitch-state.json\");\n   在它后面加 1 行:\n      FilterOnlyPath = Path.Combine(runDirectory, \"killswitch-filter-only.json\");\n\ng) 换登录放行:没有恢复记录时读标记。找到这一行:\n      var record = KillSwitchRecord.Read(StatePath);\n   把它换成这 1 行:\n      var record = KillSwitchRecord.Read(StatePath) ?? KillSwitchRecord.Read(FilterOnlyPath);\n\nh) 换登录放行:有恢复记录才跑脚本,服务停着且过滤层在就记标记。找到这一行:\n      await RunActionsAsync(actions, \"换登录放行\").ConfigureAwait(false);\n   把它换成这 6 行:\n      if (File.Exists(StatePath))\n      {\n      try { await RunActionsAsync(actions, \"换登录放行\").ConfigureAwait(false); }\n      catch (FirewallServiceStoppedException stopped) when (!wfpFailed && FilterGateAvailable) { WriteFilterOnly([], stopped.Status); }\n      }\n      else if (!wfpFailed) WriteFilterOnly(actions, FilterOnlyStatus ?? \"\");\n\ni) 巡检:只有标记没有恢复记录时只查服务。找到这一行:\n      var script = KillSwitchPlanner.ToPowerShellScript([new Patrol(expectedRules.ToArray(), EnforceDefaultBlock: enforceDefaultBlock)], StatePath, AuditPath);\n   把它换成这 3 行:\n      var filterOnly = File.Exists(FilterOnlyPath);\n      var filterOnlyWithoutRecord = filterOnly && !File.Exists(StatePath);\n      var script = filterOnlyWithoutRecord ? ServiceStatusScript : KillSwitchPlanner.ToPowerShellScript([new Patrol(expectedRules.ToArray(), EnforceDefaultBlock: enforceDefaultBlock)], StatePath, AuditPath);\n\nj) 巡检:取服务状态,服务停着的那次不写日志。找到这一行:\n      if (result.ExitCode != 0 || ElapsedMilliseconds(started) >= 30000) WriteLog(FormatResultLog(\"巡检\", result, started));\n   把它换成这 2 行:\n      var stoppedStatus = result.ExitCode == ServiceStoppedExitCode ? ReadServiceStatus(result.Output) : null;\n      if ((result.ExitCode != 0 && stoppedStatus is null) || ElapsedMilliseconds(started) >= 30000) WriteLog(FormatResultLog(\"巡检\", result, started));\n\nk) 巡检:服务停着不算巡检失败。找到这一行:\n      if (result.ExitCode != 0) throw new InvalidOperationException(\"断网保护巡检失败,请联系管理员。\");\n   把它换成这 1 行:\n      if (result.ExitCode != 0 && stoppedStatus is null) throw new InvalidOperationException(\"断网保护巡检失败,请联系管理员。\");\n\nl) 巡检:服务停着或只查服务时报告为空。找到这一行:\n      PatrolReport report;\n   把它换成这 3 行:\n      PatrolReport report = PatrolReport.Empty;\n      if (stoppedStatus is null && !filterOnlyWithoutRecord)\n      {\n\nm) 巡检:上面那个 if 的右括号。找到这一行:\n      { throw new InvalidOperationException(\"断网保护巡检失败,请联系管理员。\"); }\n   在它后面加 1 行:\n      }\n\nn) 巡检:过滤层不在就抛服务没在运行,在就记标记;服务回来报告里加标记。找到这一行:\n      if (routeFailed) throw new RouteGuardUnavailableException(RoutePatrolFailed);\n   在它后面加 3 行:\n      if (stoppedStatus is not null && !FilterGateAvailable) throw new FirewallServiceStoppedException(stoppedStatus);\n      if (stoppedStatus is not null && stoppedStatus != FilterOnlyStatus) WriteFilterOnly([], stoppedStatus);\n      if (stoppedStatus is null && filterOnly) report = report with { MissingRules = [.. report.MissingRules, ServiceBackMarker] };\n\no) 启动恢复:删标记。找到这一行:\n      return warning;\n   在它前面加 1 行:\n      DeleteFilterOnly();\n\np) 启动恢复:还原脚本退出码 4 就等服务恢复后补做。找到这一行:\n      if (await RunRecoveryStageAsync([new RemoveRulesByPrefix(KillSwitchPlanner.Prefix), new RestoreProfileDefault()], \"restore\").ConfigureAwait(false) == 0)\n   把它换成这 3 行:\n      var restored = await RunRecoveryStageAsync([new RemoveRulesByPrefix(KillSwitchPlanner.Prefix), new RestoreProfileDefault()], \"restore\").ConfigureAwait(false);\n      if (restored == ServiceStoppedExitCode) return DeferRestore();\n      if (restored == 0)\n\nq) 启动恢复:降级脚本退出码 4 同样等。找到这一行:\n      if (File.Exists(StatePath) && await RunRecoveryStageAsync([new RecoverFallback()], \"fallback\").ConfigureAwait(false) == 0)\n   把它换成这 3 行:\n      var fallback = File.Exists(StatePath) ? await RunRecoveryStageAsync([new RecoverFallback()], \"fallback\").ConfigureAwait(false) : -1;\n      if (fallback == ServiceStoppedExitCode) return DeferRestore();\n      if (fallback == 0)\n\nr) 执行:标记在而恢复记录不在时换节点不跑脚本;认出服务没在运行。找到这一行:\n      try { output = await RunActionsAsync(actions, phase).ConfigureAwait(false); }\n   把它换成这 5 行:\n      string? stoppedStatus = null;\n      var skipScript = !remove && createPolicy is not null && FilterGateAvailable && !actions.Any(action => action is SetProfileDefault or RecordState) && File.Exists(FilterOnlyPath) && !File.Exists(StatePath);\n      if (skipScript) stoppedStatus = FilterOnlyStatus ?? \"\";\n      try { if (!skipScript) output = await RunActionsAsync(actions, phase).ConfigureAwait(false); }\n      catch (FirewallServiceStoppedException stopped) when (remove || (createPolicy is not null && installed && FilterGateAvailable)) { stoppedStatus = stopped.Status; }\n\ns) 执行:撤销遇到服务没在运行。找到这一行:\n      if (!installed) throw new WfpUnavailableException(WfpConnectRefused);\n   在它前面加 7 行:\n      if (remove && stoppedStatus is not null && File.Exists(StatePath))\n      {\n      LastRemoveWarning = DeferRestore();\n      await AppendRecoveryLineAsync($\"{DateTime.UtcNow:O} remove deferred {stoppedStatus}\").ConfigureAwait(false);\n      }\n      else if (remove) RestoreDeferred = false;\n      if (remove) DeleteFilterOnly();\n\nt) 执行:套用、换节点结束时写或删标记。找到这一行:\n      return output;\n   在它前面加 6 行:\n      if (!remove && createPolicy is not null)\n      {\n      RestoreDeferred = false;\n      if (stoppedStatus is not null) WriteFilterOnly(actions, stoppedStatus);\n      else DeleteFilterOnly();\n      }\n\nu) 四个新的私有方法。找到这一行:\n      private async Task<bool> RemoveRoutesAsync()\n   在它前面加 50 行:\n      private string DeferRestore()\n      {\n      RestoreDeferred = true;\n      if (restoreRetry is null || restoreRetry.IsCompleted) restoreRetry = RetryRestoreAsync();\n      return RestoreDeferredWarning;\n      }\n      private async Task RetryRestoreAsync()\n      {\n      while (true)\n      {\n      await RestoreRetryDelay().ConfigureAwait(false);\n      await gate.WaitAsync().ConfigureAwait(false);\n      try\n      {\n      if (!RestoreDeferred || !File.Exists(StatePath)) { RestoreDeferred = false; return; }\n      int exit;\n      using (var timeout = new CancellationTokenSource(ScriptTimeout))\n      {\n      try { exit = (await runner.RunAsync(CreateStartInfo(KillSwitchPlanner.ToPowerShellScript([new RemoveRulesByPrefix(KillSwitchPlanner.Prefix), new RestoreProfileDefault()], StatePath, AuditPath)), timeout.Token).ConfigureAwait(false)).ExitCode; }\n      catch (Exception) { exit = -1; }\n      }\n      if (exit == ServiceStoppedExitCode) continue;\n      RestoreDeferred = false;\n      WriteLog(\"防火墙服务恢复后补做还原：\" + (exit == 0 ? \"成功\" : \"失败，恢复记录已保留\"));\n      if (exit != 0) await AppendRecoveryLineAsync($\"{DateTime.UtcNow:O} deferred restore {exit}\").ConfigureAwait(false);\n      return;\n      }\n      finally { gate.Release(); }\n      }\n      }\n      private void WriteFilterOnly(IReadOnlyList<FirewallAction> actions, string status)\n      {\n      try\n      {\n      var fresh = actions.Any(action => action is SetProfileDefault or RecordState);\n      var mode = actions.OfType<RecordState>().FirstOrDefault()?.Mode ?? (fresh ? \"global\" : PendingMode ?? \"global\");\n      var added = actions.OfType<AddRule>().Where(rule => rule.Name.StartsWith(KillSwitchPlanner.NodePrefix, StringComparison.Ordinal) || rule.Name == KillSwitchPlanner.Prefix + \"Auth\").Select(rule => new RecordedRule(rule.Name, rule.Program, rule.RemoteAddress ?? [], rule.Protocol, rule.RemotePort)).ToList();\n      List<RecordedRule> kept = fresh ? [] : (KillSwitchRecord.Read(FilterOnlyPath)?.Rules ?? []).Where(rule => added.All(item => item.Name != rule.Name)).ToList();\n      var temp = FilterOnlyPath + \".tmp\";\n      File.WriteAllText(temp, JsonSerializer.Serialize(new { mode, status, at = DateTimeOffset.UtcNow.ToString(\"O\"), rules = kept.Concat(added).ToArray() }));\n      File.Move(temp, FilterOnlyPath, overwrite: true);\n      WriteLog(\"断网保护只靠过滤层：防火墙服务状态 \" + (status.Length > 0 ? status : \"不明\"));\n      }\n      catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { WriteLog(\"只靠过滤层的记录没写成\"); }\n      }\n      private void DeleteFilterOnly()\n      {\n      try { if (File.Exists(FilterOnlyPath)) { File.Delete(FilterOnlyPath); WriteLog(\"删掉只靠过滤层的记录\"); } }\n      catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { WriteLog(\"只靠过滤层的记录没删掉\"); }\n      }\n\n(3) winclient/WinClient.Core/Client/ClientController.cs(除下面写明换掉的行以外只加行)\n\na) 两个常量、两个提示方法。找到这一行:\n      public const string RouteKeepTunnelWarning = \"兜底路由未能建立,隧道保持,但隧道中断时虚拟机与 WSL 的流量可能直连;请联系管理员。\";\n   在它后面加 4 行:\n      private const string ServiceBackStatus = \"Windows 防火墙服务已恢复，断网保护的两道拦截都已套上\";\n      private const string RestoreDeferredJournal = \"撤销断网保护：防火墙服务没在运行，系统防火墙的设置等服务恢复后自动还原\";\n      internal static string FilterOnlyMessage(string status) => \"Windows 防火墙服务没在运行（状态：\" + FirewallServiceStoppedException.StatusText(status) + \"），断网保护暂由系统过滤层单独拦截，服务恢复后自动补上。\";\n      internal static string FilterOnlyGuardStatus(string status) => \"只靠系统过滤层拦截（Windows 防火墙服务：\" + FirewallServiceStoppedException.StatusText(status) + \"）\";\n\nb) 套用之后发现只靠过滤层。找到这一行:\n      firewallApplied = true;\n   在它后面加 6 行:\n      if (firewall.FilterOnlyStatus is { } filterOnly)\n      {\n      firewallWarning = FilterOnlyMessage(filterOnly);\n      guardStatus = FilterOnlyGuardStatus(filterOnly);\n      WriteJournal(\"套用断网保护：防火墙服务没在运行，只靠系统过滤层\");\n      }\n\nc) 撤销时连接记录的那一句(文件里有两处,两处都换)。找到这一行:\n      WriteJournal(\"撤销断网保护：没有恢复记录，默认出站已按 Windows 默认改回允许\");\n   把每一处都换成这 1 行:\n      WriteJournal(firewall.LastRemoveWarning == KillSwitchApplier.RestoreDeferredWarning ? RestoreDeferredJournal : \"撤销断网保护：没有恢复记录，默认出站已按 Windows 默认改回允许\");\n\nd) 巡检之后的提示。找到这一行:\n      if (firewallWarning is not null)\n   把它换成这 11 行:\n      if (report.MissingRules.Contains(KillSwitchApplier.ServiceBackMarker) && firewall.FilterOnlyStatus is null) guardStatus = ServiceBackStatus;\n      if (firewall.FilterOnlyStatus is { } filterOnly)\n      {\n      guardStatus = FilterOnlyGuardStatus(filterOnly);\n      if (firewallWarning != FilterOnlyMessage(filterOnly))\n      {\n      firewallWarning = FilterOnlyMessage(filterOnly);\n      if (PatrolMaySpeak) message = firewallWarning;\n      }\n      }\n      else if (firewallWarning is not null)\n\ne) 巡检里点名服务没在运行。找到这一行:\n      catch (FirewallIneffectiveException ex) when (ex is WfpUnavailableException or RouteGuardUnavailableException)\n   把它换成这 1 行:\n      catch (FirewallIneffectiveException ex) when (ex is WfpUnavailableException or RouteGuardUnavailableException or FirewallServiceStoppedException)\n\n三、帮你看懂\n\n- 撤销脚本的服务检查为什么放在 if (updateExistingState) 前面:换节点、换登录放行、撤销三种脚本在这一段之前都不碰防火墙;撤销脚本里判断「默认出站是不是本产品改的」那一行 $hadGlobalRules 在这一段后面。套用脚本的检查仍在快照块里(读配置档之前),只是换成常量。\n- 两种巡检的 case 各自开头加服务检查;巡检中段原来的 if ((Get-Service MpsSvc).Status -ne 'Running') { exit 3 } 不动,现有测试断言它还在。\n- 一个脚本里服务检查只出现一次:套用走快照块,换节点、换登录放行、撤销走 if (updateExistingState || ...) 那一行,降级恢复和巡检走各自的 case。\n- ExecuteAsync 里接住 FirewallServiceStoppedException 的条件:撤销一律接住;套用、换节点要过滤层这次装成功(installed)且 FilterGateAvailable 为真才接住,否则照旧抛出拒连。installed 在没有过滤层引擎时也是 true,所以要再看 FilterGateAvailable。\n- RetryRestoreAsync 直接调 runner,不走 RunActionsAsync,免得服务停着时每分钟写一行日志;它先等间隔、再拿 gate,所以在 gate 里调用 DeferRestore 不会卡住。测试把 RestoreRetryDelay 换成自己放行的等待。\n- RecordedRule 是 internal record,序列化出的键名 Name、Program、RemoteAddress、Protocol、RemotePort 正好是 KillSwitchRecord.Read 认的,所以换登录放行能从标记里读回节点。\n- IKillSwitch 新增的 FilterOnlyStatus 有默认实现(null),现有测试里的替身和 DisabledKillSwitch 都不用改。\n- 控制器里 if (firewall.FilterOnlyStatus is { } filterOnly) 有两处,分别在执行动作的方法和巡检方法里,变量名不冲突。\n- 撤销提示那句连接记录在文件里有两处(撤销动作和放弃并恢复),都换成同一句。\n- FirewallServiceStoppedTests 里原来断言「撤销、换节点脚本不查服务」的那两句随设计删掉,测试名改成 ApplyScriptsCheckServiceBeforeReadingProfiles;测试正本已经改好。\n\n四、测试文件:用命令写出,不许手改\n\n测试文件的正本是 docs/plans/checks/yc_fw_filter_only_1204_tests.txt(新文件 FirewallFilterOnlyTests.cs)和 docs/plans/checks/yc_fw_filter_only_1204_stopped_tests.txt(改过的 FirewallServiceStoppedTests.cs)。单独执行这一条命令,把它们原样写进 winclient/WinClient.Tests/:\n\npython docs/plans/checks/yc_fw_filter_only_1204.py write-tests\n\n新测试在改动前的代码上编译不过(ServiceCheck、FilterOnlyStatus、ServiceStatusScript、RestoreDeferredWarning、FilterOnlyMessage 等都还不存在),这就是证红。\n\n其中几条会真起 Windows PowerShell 跑生成的脚本(窗口隐藏):Get-Service 换成返回假状态的本地函数,脚本里出现的每个 *-Net* 命令都换成只打一行就抛错的本地函数,碰不到真防火墙。其余用替身:脚本执行替身按队列给退出码,过滤层替身记下装与撤。\n\n五、检查脚本核什么(脚本:docs/plans/checks/yc_fw_filter_only_1204.py,只读)\n\nSHAPE:三个产品文件各自去掉每行首尾空白、去掉空行和以 // 开头的注释行以后,必须正好等于「改动前的文件照二里的改法改完」的样子。多一句、少一句、改一个字、把一句拆成两行都不通过。不通过时它会写出第几个代码行应为什么、现在是什么,照着改。\n\nTESTS:两个测试文件和各自的正本逐行一样(行尾空白、换行符不算)。\n\nSCOPE:相对主干只许改动或新增下面这些文件,别的一个都不许动:\n  - winclient/WinClient.Core/Client/ClientController.cs\n  - winclient/WinClient.Core/Firewall/KillSwitchApplier.cs\n  - winclient/WinClient.Core/Firewall/KillSwitchPlanner.cs\n  - winclient/WinClient.Tests/FirewallFilterOnlyTests.cs\n  - winclient/WinClient.Tests/FirewallServiceStoppedTests.cs\n\n六、做的时候守这几条\n\n- 只动 allowedPaths 里的五个文件。发现非改别的文件不可,交 blocked 写清是哪一个、为什么。\n- 测试文件只用四里的命令写出,不手改一个字;某条测试你认为写错了,交 blocked 写成结构化岔路(哪条、现象、你的判断),不改测试。\n- 不放宽、不删、不跳过任何别的现有断言;不改别的测试文件。\n- 不新增启动进程的代码;PowerShell 仍只经 KillSwitchApplier.CreateStartInfo 起(隐藏窗口)。\n- 工位里不改防火墙、不停也不启动任何服务、不改注册表;除测试以外不真跑生成的脚本。\n- 不改文档(合并后派单方补),不改版本号,不打包。\n- 验收命令单独一条执行,不要拼 cd &&、管道或重定向。\n- 次序:先执行四里的命令写出测试文件,申请 BUILD 看到编译失败作为证红;再照二改三个产品文件;之后按 BUILD → TEST → T-FW → SHAPE → TESTS → SCOPE 跑。\n- SHAPE 报「第 N 个代码行应为…现在是…」时照它改。照契约写编译不过,或 SHAPE 说「改动前的样子和契约对不上」时,交 blocked 写成结构化岔路,不自己改契约里定稿的代码。\n\n七、交活说明要写\n\n- 五个文件各改了什么(一两句一处)。\n- 和二里的写法不一样的地方、为什么(没有就写没有)。\n- 没做、没验的:真机上没试过防火墙服务停着时连接、巡检、断开和服务恢复后的补做还原;防火墙被策略覆盖或第三方安全软件改设置(退出码 3)仍按原来拒连。\n",
+  "background": "项目:Windows 客户端(.NET 9、C# 13),核心库 winclient/WinClient.Core,单元测试 winclient/WinClient.Tests(xUnit)。\n\n开工先读:\n- winclient/WinClient.Core/Firewall/KillSwitchPlanner.cs(ToPowerShellScript 全文)\n- winclient/WinClient.Core/Firewall/KillSwitchApplier.cs(全文)\n- winclient/WinClient.Core/Firewall/KillSwitchRecord.cs、WfpPlanner.cs(PlanGlobal、PlanApps)\n- winclient/WinClient.Core/Client/ClientController.cs(套用断网保护那段、撤销断网保护那段、PatrolAsync、RemoveProtectionAsync)\n- winclient/WinClient.Tests/FirewallServiceStoppedTests.cs、ConnectJournalFlowTests.cs、WfpApplierTests.cs(现有测试的写法;只读)\n- docs/plans/checks/yc_fw_filter_only_1204_tests.txt、yc_fw_filter_only_1204_stopped_tests.txt(测试正本,只读)\n- docs/plans/checks/yc_fw_filter_only_1204.py(验收脚本,只读)\n\n现状(主干 2cfd378):\n- 全部流量和按程序两种套用脚本在读配置档前查 MpsSvc,没在运行以退出码 4 退出;执行器把退出码 4 变成 FirewallServiceStoppedException(继承 FirewallIneffectiveException),首次连接放弃并恢复,已持有保护时保持隧道并告警。换节点、换登录放行、撤销、降级恢复、巡检脚本不查服务。\n- ExecuteAsync 先装过滤层再跑脚本;撤销时不管脚本成没成,过滤层和兜底路由都在 finally 里撤掉。\n- 巡检每 60 秒一次:先核过滤层(必要时重装),再跑巡检脚本,再核兜底路由。\n- 恢复记录 run/killswitch-state.json 由脚本写;HasPendingState 只看它在不在。\n\n项目红线(任何任务都生效):只动本项目自己的服务、路由、防火墙规则,不关防火墙、不碰别人的服务;凭据不入库、不入日志,诊断默认脱敏;隧道断了不静默回落;安装更新幂等可回退;真机没测的不标通过;Windows 上拉起的子进程一律隐藏窗口(本单不新增启动进程的写法)。\n\n本仓跑法:dotnet 9.0.102;构建前会自动取两个第三方件(工位的 winclient/third_party/cache/ 里已备好压缩包时不联网)。验收命令由派单器在工位里跑。工位里不许装依赖;缺依赖停下交 blocked。\n\n卡面:看板 yuanc 项目 WINCLIENT-FW-FILTER-ONLY-1204。",
+  "baseRef": "origin/main",
+  "nonGoals": [
+    "不自动启动、重启或改动 MpsSvc 与 BFE",
+    "防火墙被策略覆盖、第三方安全软件改设置(脚本退出码 3)的处理不改",
+    "诊断导出不另加只靠过滤层的标记(快照里的保护状态已经带上)",
+    "不改文档(合并后派单方补文档),不做真机实测,不打发布包,不改版本号"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Client/ClientController.cs",
+    "winclient/WinClient.Core/Firewall/KillSwitchApplier.cs",
+    "winclient/WinClient.Core/Firewall/KillSwitchPlanner.cs",
+    "winclient/WinClient.Tests/FirewallFilterOnlyTests.cs",
+    "winclient/WinClient.Tests/FirewallServiceStoppedTests.cs"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/**",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.App/**",
+    "winclient/WinClient.UiTests/**",
+    "winclient/WinClient.Core/WinClient.Core.csproj",
+    "winclient/WinClient.Core/Firewall/DisabledKillSwitch.cs",
+    "winclient/WinClient.Core/Firewall/KillSwitchRecord.cs",
+    "winclient/WinClient.Core/Firewall/WfpPlanner.cs",
+    "winclient/WinClient.Core/Firewall/WfpEngine.cs",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj",
+    "winclient/WinClient.Tests/KillSwitchNoRecordTests.cs",
+    "winclient/WinClient.Tests/ConnectAbandonTests.cs",
+    "winclient/WinClient.Tests/ControllerTests.cs",
+    "winclient/WinClient.Tests/ConnectJournalFlowTests.cs",
+    "winclient/WinClient.Tests/WfpApplierTests.cs",
+    "winclient/WinClient.Tests/KillSwitchPatrolTests.cs",
+    "winclient/WinClient.Tests/KillSwitchRestoreFastTests.cs",
+    "winclient/WinClient.Tests/AuthPermitRefreshTests.cs",
+    "winclient/WinClient.Tests/FirewallTests.cs",
+    "winclient/WinClient.Tests/TestData.cs",
+    "winclient/WinClient.Tests/PairingTests.cs"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--no-build",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    },
+    {
+      "id": "T-FW",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~FirewallFilterOnlyTests|FullyQualifiedName~FirewallServiceStoppedTests|FullyQualifiedName~WfpApplierTests|FullyQualifiedName~KillSwitchPatrolTests|FullyQualifiedName~RouteGuardTests|FullyQualifiedName~KillSwitchNoRecordTests|FullyQualifiedName~ConnectAbandonTests|FullyQualifiedName~ConnectJournalFlowTests|FullyQualifiedName~ControllerTests|FullyQualifiedName~KillSwitchAppsModeTests|FullyQualifiedName~KillSwitchProfileTests|FullyQualifiedName~KillSwitchRestoreFastTests|FullyQualifiedName~AuthPermitRefreshTests"
+      ],
+      "required": true,
+      "timeoutSec": 1500,
+      "note": "新测试类 FirewallFilterOnlyTests 全部真跑到(22 条),FirewallServiceStoppedTests 30 条,其余相关测试类全绿。"
+    },
+    {
+      "id": "SHAPE",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_fw_filter_only_1204.py",
+        "shape"
+      ],
+      "required": true,
+      "timeoutSec": 120,
+      "failsOnBase": true
+    },
+    {
+      "id": "TESTS",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_fw_filter_only_1204.py",
+        "tests"
+      ],
+      "required": true,
+      "timeoutSec": 120,
+      "failsOnBase": true
+    },
+    {
+      "id": "SCOPE",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_fw_filter_only_1204.py",
+        "scope"
+      ],
+      "required": true,
+      "timeoutSec": 120
+    }
+  ],
+  "expectArtifacts": [],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 10800,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件与检查脚本。",
+    "执行 goal 四里的命令写出两个测试文件;申请 BUILD,看到编译失败作为证红(新符号还不存在)。",
+    "照 goal 二改三个产品文件。",
+    "BUILD、TEST、T-FW、SHAPE、TESTS、SCOPE 全绿后交活;交活说明照 goal 七的要求写。"
+  ]
+}
