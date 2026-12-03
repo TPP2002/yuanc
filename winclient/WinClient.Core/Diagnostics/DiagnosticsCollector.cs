@@ -110,7 +110,7 @@ public static class DiagnosticsCollector
         JsonNode? firewallNode = null;
         if (firewall?.Json is { } firewallJson)
         {
-            try { firewallNode = JsonNode.Parse(firewallJson); }
+            try { firewallNode = RedactNetwork(JsonNode.Parse(firewallJson)); }
             catch (JsonException) { firewallNode = null; }
         }
         JsonNode? networkNode = null;
