@@ -389,4 +389,76 @@ public sealed class BypassTests
             return Task.FromResult(new CommandResult(0, ""));
         }
     }
+
+    private const string BypassLeakProbe = @"C:\t\probe.exe";
+    private const string BypassLeakKernel = @"C:\PD\YuanC\bin\1.14.7\sing-box.exe";
+    private const string BypassLeakRemoteIp = "149.112.112.112";
+    private const string BypassLeakLocalIp = "192.168.1.5";
+    private const string BypassLeakTunnelIp = "172.19.0.1";
+
+    private static TcpEntry BypassLeakTunnelEntry() =>
+        new(5, IPAddress.Parse(BypassLeakTunnelIp), 50000, IPAddress.Parse(BypassLeakRemoteIp), 443, 9, BypassLeakProbe);
+
+    private static TcpEntry BypassLeakPhysicalEntry(string kernel) =>
+        new(5, IPAddress.Parse(BypassLeakLocalIp), 50000, IPAddress.Parse(BypassLeakRemoteIp), 443, 10, kernel);
+
+    [Fact]
+    public void BypassLeakOwnerIgnoresTunnelSide()
+    {
+        var sampler = new ConnectionOwnerSampler(new BypassLeakTcpTable([BypassLeakTunnelEntry()]), new BypassUdpTable([]));
+        sampler.Sample();
+        var packet = new CapturedPacket(1, IPAddress.Parse(BypassLeakLocalIp), IPAddress.Parse(BypassLeakRemoteIp), "TCP", 50000, 443);
+        Assert.Null(sampler.Owner(packet));
+    }
+
+    [Theory]
+    [InlineData(0)] // 表里隧道一侧在前、内核那条在后
+    [InlineData(1)] // 表里内核那条在前、隧道一侧在后
+    [InlineData(2)] // 分两次采样:先采到内核那条,后采到 probe 那条
+    public void BypassLeakOwnerPrefersMatchingLocal(int order)
+    {
+        const string kernel = BypassLeakKernel;
+        var tunnel = BypassLeakTunnelEntry();
+        var physical = BypassLeakPhysicalEntry(kernel);
+        var table = order switch
+        {
+            0 => new BypassLeakTcpTable([tunnel, physical]),
+            1 => new BypassLeakTcpTable([physical, tunnel]),
+            _ => new BypassLeakTcpTable([physical], [tunnel])
+        };
+        var sampler = new ConnectionOwnerSampler(table, new BypassUdpTable([]));
+        for (var i = 0; i < (order == 2 ? 2 : 1); i++) sampler.Sample();
+        var local = IPAddress.Parse(BypassLeakLocalIp);
+        var remote = IPAddress.Parse(BypassLeakRemoteIp);
+        Assert.Equal(kernel, sampler.Owner(new CapturedPacket(1, local, remote, "TCP", 50000, 443)));
+        Assert.Equal(kernel, sampler.Owner(new CapturedPacket(1, remote, local, "TCP", 443, 50000)));
+    }
+
+    [Fact]
+    public async Task BypassLeakOwnerEndToEnd()
+    {
+        using var temp = new TempDirectory();
+        var bin = Path.Combine(temp.Path, "bin");
+        var kernel = Path.Combine(bin, "1.14.7", "sing-box.exe");
+        var local = IPAddress.Parse(BypassLeakLocalIp);
+        var runner = new BypassCaptureRunner(PcapBuilder.File(PcapBuilder.Shb(), PcapBuilder.Idb(1),
+            PcapBuilder.Epb(PcapBuilder.Ipv4(BypassLeakLocalIp, BypassLeakRemoteIp, 6, 50000, 443))));
+        var tcp = new BypassLeakTcpTable([BypassLeakPhysicalEntry(kernel), BypassLeakTunnelEntry()]);
+        var options = new LeakCheckOptions(1, "13.237.1.2", Path.Combine(temp.Path, "out"), false, false, [], null)
+            { BypassMode = true, KernelRoot = bin, KernelPath = null };
+        var result = await new LeakCapture(runner, tcp, new BypassUdpTable([]), () => new HashSet<IPAddress> { local },
+            BypassNoDelay, () => new HashSet<ulong>()).RunAsync(options, CancellationToken.None);
+        Assert.Equal(0, result.ExitCode);
+        var flow = Assert.Single(result.Verdict!.Suspicious);
+        Assert.Equal(kernel, flow.Process);
+        Assert.False(flow.Listed);
+    }
+
+    // 按采样次序依次返回给定的连接表快照;采样次数超过给的份数时一直返回最后一份。
+    private sealed class BypassLeakTcpTable(params IReadOnlyList<TcpEntry>[] samples) : ITcpTable
+    {
+        private int index;
+        public IReadOnlyList<TcpEntry> Snapshot() => samples[Math.Min(index++, samples.Length - 1)];
+        public bool Reset(TcpEntry entry) => false;
+    }
 }
