@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-LEAKCHECK-INBOUND-FALSE-ALARM-1202",
+  "slug": "yc-leakcheck-outbound-1203",
+  "title": "泄漏检测只算本机发出去的包,对方发来的只计个数",
+  "goal": "一、要解决什么\n\n负责人 2026-12-03 拍板(看板 WINCLIENT-LEAKCHECK-INBOUND-FALSE-ALARM-1202 的 d1):泄漏检测「只算本机发出去的」。刚连上时,连接之前就开着的旧连接的对方服务器还在往回发包,本机没有回,现在会报「发现可疑流量」。另外,连接时网卡的 IPv6 会关掉,本机原来的公网 IPv6 不再在本机地址集里,往它发来的包会把这个地址当对端写进报告。\n\n要做到:对方发来的包只计个数,不进可疑、不影响结论和退出码;本机发出去的一个不漏照样报;报告里不再出现本机原来的公网 IPv6。\n\n二、判定(winclient/WinClient.Core/Diagnostics/LeakClassifier.cs)\n\n1. LeakVerdict 加一个 init 属性:\n   /// <summary>对方发来的公网非节点包数,不算可疑。</summary>\n   public int Inbound { get; init; }\n2. Classify 里,FindLanDnsPeer 与新的「发往可疑对端」判定都不成立、但「来自可疑对端」成立的包:inbound++,不进 flows,也不进 allowed。结尾 return 的 LeakVerdict 带 { Inbound = inbound }。\n3. FindSuspiciousPeer 拆成两个私有方法(名字照抄):\n\n    // 只看目的端;两端都是公网、都不在本机地址集里、又是发给本机网卡的包(本机原来的公网 IPv6),不算发出去的。\n    private static (IPAddress, int)? FindOutboundPeer(CapturedPacket packet, LeakContext context)\n    {\n        var destination = packet.Destination!;\n        if (context.LocalAddresses.Contains(destination)) return null;\n        if (packet.ToThisPc && !context.LocalAddresses.Contains(packet.Source!) && PublicAddress.IsPublic(packet.Source!)) return null;\n        return IsSuspicious(destination, packet.DestinationPort, packet, context) ? (destination, packet.DestinationPort) : null;\n    }\n\n    private static bool IsInbound(CapturedPacket packet, LeakContext context) =>\n        !context.LocalAddresses.Contains(packet.Source!) && IsSuspicious(packet.Source!, packet.SourcePort, packet, context);\n\n   判定次序:FindLanDnsPeer → FindOutboundPeer → IsInbound → allowed。FindLanDnsPeer 与 IsSuspicious 一个字不动。旧的 FindSuspiciousPeer 与它上面那行注释删掉。\n\n三、怎么知道是发给本机网卡的\n\n1. winclient/WinClient.Core/Diagnostics/PcapNgReader.cs:\n   - CapturedPacket 加 { } 体,里面一个 init 属性:\n     /// <summary>以太网帧的目的网卡地址是本机网卡、源网卡地址不是本机网卡。没给本机网卡地址或没有以太网头时为 false。</summary>\n     public bool ToThisPc { get; init; }\n   - Read 加可选参数:Read(Stream stream, IReadOnlySet<ulong>? localMacs = null),两处 PacketParser.Parse 都传下去。\n2. winclient/WinClient.Core/Diagnostics/PacketParser.cs:\n   - Parse 加可选参数 IReadOnlySet<ulong>? localMacs = null。\n   - 链路类型 1 且走了以太网头解析的包(不是裸 IP、不是 101 / 228 / 229),解析成功后按帧的第 0~5 字节(目的)和第 6~11 字节(源)算 ToThisPc:目的在 localMacs 里且源不在 → true。网卡地址按大端拼成 ulong(6 字节)。localMacs 为 null 时恒 false。\n3. winclient/WinClient.Core/Diagnostics/LeakCapture.cs:\n   - 构造函数末尾加可选参数 Func<IReadOnlySet<ulong>>? localMacs = null;默认用私有静态方法 SystemLocalMacs。\n   - SystemLocalMacs:System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces() 里 GetPhysicalAddress().GetAddressBytes() 长度为 6 且不全为 0 的,按大端拼成 ulong 放进 HashSet;NetworkInformationException 时返回空集。\n   - 在开始抓包之前取一次(和 locals() 同一处),传给 Analyze,Analyze 里 PcapNgReader.Read(stream, macs)。\n   网卡地址不进报告、摘要、日志、异常。\n\n四、报告与文字(winclient/WinClient.Core/Diagnostics/LeakReportFormatter.cs)\n\n1. Json:在 [\"unparsed\"] 那行后面加 [\"inbound\"] = verdict?.Inbound ?? 0,\n2. WriteSummary:「可疑 {…}。」那行不动;它的下一行加:verdict.Inbound > 0 时写一行\n   $\"  另有 {verdict.Inbound} 个包是对方发来的,不算可疑。\"\n3. UiText:「抓到 … 个包，没能解析 … 个。」那行后面,verdict.Inbound > 0 时加一行\n   $\"另有 {verdict.Inbound} 个包是对方发来的，不算可疑。\"\n   Inbound 为 0 时界面文字与现在逐字相同。\n其余文字一个字不动。\n\n五、测试\n\n(1) winclient/WinClient.Tests/LeakCaptureTests.cs 新增:\n- InboundFromPublicIsCountedNotSuspicious:三个包:Tcp(Google → 192.168.1.5, 443 → 50100) 两个、Udp(8.8.8.8 → 192.168.1.5, 53 → 50200) 一个;断言 Suspicious 为空、Inbound == 3、Allowed == 0、ExitCode(verdict, false) == 0。\n- OutboundOfSameFlowStillSuspicious:Google → 192.168.1.5 一个、192.168.1.5 → Google 一个(TCP 443);断言 Suspicious 只有一条且 Count == 1、Inbound == 1、ExitCode == 1。\n- PacketToOldPublicIpv6IsInbound:源 2606:4700::1111、目的 2409:8a00::99(不在本机地址集)、ToThisPc = true;断言 Suspicious 为空、Inbound == 1、JSON 序列化结果不含 \"2409:8a00\"。同一条测试里再喂 ToThisPc = false 的同样一个包,断言仍进 Suspicious(分不清方向时照旧报)。\n- OutboundFromOldPublicIpv6IsSuspicious:源 2409:8a00::99(不在本机地址集)、目的 2606:4700::1111、ToThisPc = false;断言 Suspicious 一条,Remote 是 2606:4700::1111,JSON 不含 \"2409:8a00\"。\n- BridgedGuestOutboundStaysSuspicious:源 192.168.1.77(不在本机地址集)→ 8.8.8.8,ToThisPc = true;断言仍进 Suspicious(虚拟机发出去的不能漏)。\n- 端到端一条 CaptureMarksPacketsToThisPc:用 FakeRunner 与 PcapBuilder 造一帧以太网 IPv6(源 2606:4700::1111 → 2409:8a00::99,目的网卡地址 02:00:00:00:00:01),LeakCapture 传 localMacs 含 0x020000000001;断言退出码 0、Verdict.Inbound == 1、Suspicious 为空;不传该地址(空集)时退出码 1。帧里的网卡地址直接改 PcapBuilder.Ethernet 产出的字节数组前 12 字节,不改 PcapBuilder。\n(2) winclient/WinClient.Tests/PcapNgReaderTests.cs 新增 ReadsToThisPcFromEthernetAddresses:同一帧,localMacs 含目的 → true;含目的也含源 → false;不传 → false;裸 IP 包 → false;带 VLAN 的帧含目的 → true。\n(3) winclient/WinClient.Tests/LeakCheckServiceTests.cs 新增 UiTextShowsInboundCount:Inbound = 5 时含「另有 5 个包是对方发来的，不算可疑。」且第一行仍是「未发现可疑流量。」;JSON 报告的 inbound 为 5。\n(4) 既有测试因为判定改了只许改这两条的期望,别的一条不动:\n- PublicNonNodeTrafficIsSuspicious:Suspicious.Count 3 → 2;删掉「Assert.Contains(… flow.RemotePort == 443 && flow.Process is null)」里对 Google 的那条,换成断言 Remote 为 8.8.8.8、RemotePort 443 的那条在;加 Assert.Equal(1, verdict.Inbound);Allowed 仍是 0。\n- LocalAddressesNeverAppearInVerdict:Suspicious.Count 2 → 1。\n若还有别的既有测试变红,停下交 blocked 写 forks,不许改断言。\n\n六、文档(docs/winclient/泄漏检测说明.md)\n\n1. 「用途」里「**连接期间,物理网卡上除了发往澳洲节点(与分发版鉴权服务器)的流量外,没有任何发往公网的包。**」不动;它后面加一句:「对方发来的包不算,只计个数。」\n2. 「判定规则」第三条「对端 = 两端里不属于本机网卡地址的那个。对端是公网地址、不是节点地址、也不是鉴权服务器(地址 + 端口,仅 TCP)→ 记为可疑。局域网、保留网段、组播等不算公网。」换成:「只算发出去的:目的端不是本机网卡地址,是公网地址,不是节点地址,也不是鉴权服务器(地址 + 端口,仅 TCP)→ 记为可疑。局域网、保留网段、组播等不算公网。」\n   后面加一条:「源端是这样的公网地址、目的端是本机的包是对方发来的,只计个数,不算可疑,不影响结论和退出码。连接时网卡关掉 IPv6,发给本机原来公网 IPv6 的包按帧里的网卡地址认出来,同样只计个数。分不清方向的照旧算可疑。」\n3. 「报告字段」里「`unparsed` 未解析。」换成「`unparsed` 未解析、`inbound` 对方发来的(不算可疑)。」\n\n七、交活说明写清:改了哪几处;既有测试改了哪两条的哪几个断言;BUILD、T-OUT、TEST 的结果。\n",
+  "background": "项目:Windows 客户端(.NET 9、C# 13)。winclient/WinClient.Core 是纯逻辑,测试 WinClient.Tests 只引用 Core。\n\n开工先读(全文):\n- winclient/WinClient.Core/Diagnostics/LeakClassifier.cs、LeakCapture.cs、LeakReportFormatter.cs、PacketParser.cs、PcapNgReader.cs\n- winclient/WinClient.Tests/LeakCaptureTests.cs、PcapNgReaderTests.cs(PcapBuilder 在同文件里)、LeakCheckServiceTests.cs、LeakOrphanCaptureTests.cs(只读,看 LeakCapture 怎么构造)\n- docs/winclient/泄漏检测说明.md\n\n坑与规矩:\n- 本机是开发机:不许安装、启动、停止本产品的后台服务,不许真的抓包,不许改防火墙、注册表和系统设置。\n- 本单不新增任何起进程的代码。\n- CapturedPacket 是 record,既有测试拿它做相等比较;ToThisPc 默认 false,不给本机网卡地址时这些比较不受影响。\n- 工位里不许装依赖;缺依赖、要改施工面外的文件、要放宽断言,停下交 blocked 并写 forks。\n- 命令单独一条执行:不要写 cd &&、管道、2>&1。\n- 构建前会自动取两个第三方件(winclient/third_party/cache/ 里有压缩包时不联网)。\n- 代码注释写中文,简短。界面文字照抄契约,一个字不许自拟。",
+  "nonGoals": [
+    "不改局域网 53 端口那条判定",
+    "不改节点、鉴权的放行",
+    "不改抓包命令与参数",
+    "不改退出码定义",
+    "不改界面布局",
+    "不打发布包,不改版本号,不做真机实测"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Diagnostics/LeakClassifier.cs",
+    "winclient/WinClient.Core/Diagnostics/LeakCapture.cs",
+    "winclient/WinClient.Core/Diagnostics/LeakReportFormatter.cs",
+    "winclient/WinClient.Core/Diagnostics/PacketParser.cs",
+    "winclient/WinClient.Core/Diagnostics/PcapNgReader.cs",
+    "winclient/WinClient.Tests/LeakCaptureTests.cs",
+    "winclient/WinClient.Tests/PcapNgReaderTests.cs",
+    "winclient/WinClient.Tests/LeakCheckServiceTests.cs",
+    "docs/winclient/泄漏检测说明.md"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/design/**",
+    "docs/plans/**",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.App/**",
+    "winclient/WinClient.Core/Firewall/**",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-OUT",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~LeakCaptureTests|FullyQualifiedName~PcapNgReaderTests|FullyQualifiedName~LeakCheckServiceTests"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "三个测试类全绿,要真跑到新增的 8 条。旧代码证红由派单方手工做。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 5400,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先加 (1)~(3) 的新测试。",
+    "照 goal 二、三、四改代码。",
+    "照 (4) 改两条既有断言。",
+    "改文档。",
+    "BUILD、T-OUT、TEST 全绿后交活。"
+  ]
+}

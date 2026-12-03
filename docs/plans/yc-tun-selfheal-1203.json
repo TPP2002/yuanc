@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-TUN-SELFHEAL-1203",
+  "slug": "yc-tun-selfheal-1203",
+  "title": "隧道网卡掉线或隧道路由缺失时自动重启连接内核",
+  "goal": "一、要解决什么\n\n看板 WINCLIENT-TUN-SELFHEAL-1203。2026-12-03 国内电脑实测(全部流量模式,连着):\n- 停用隧道网卡 YuanC-TUN 再启用:网卡停在未连接,内核进程还在,隧道路由 0 条,200 秒不恢复。\n- 删掉隧道路由(0.0.0.0/2 那四条):200 秒不恢复。\n两种情况断网保护都在,没有漏包,但电脑一直上不了网,界面一直写「已连接」。结束内核后由既有的掉线重连拉起,6 秒恢复。\n\n照这个做:巡检每轮看一次隧道网卡和隧道路由,坏了先等 5 秒再看一次,还是坏的就走既有的掉线重连(重启连接内核),断网保护不撤。\n\n二、代码\n\n1. 新建 winclient/WinClient.Core/Network/TunnelHealthProbe.cs(命名空间 WinClient.Core.Network):\n   - public interface ITunnelHealthProbe { bool? IsIntact(); }  // true 完好、false 坏了、null 读不出来\n   - public readonly record struct TunnelRoute(uint InterfaceIndex, string Prefix);\n   - public static class TunnelHealth:\n     public static readonly string[] RequiredPrefixes = RouteGuard.TunRoutes 里不含 ':' 的四条(用 Where + ToArray 从 RouteGuard.TunRoutes 取,不另抄)。\n     public static bool IsIntact(uint? tunnelIndex, IEnumerable<TunnelRoute> routes):tunnelIndex 为 null(没有在线的隧道网卡)返回 false;RequiredPrefixes 每一条都能在 routes 里找到一条 InterfaceIndex 等于 tunnelIndex 且 Prefix 相同(Ordinal)的才返回 true。\n   - public sealed class SystemTunnelHealthProbe : ITunnelHealthProbe:\n     · 网卡:NetworkInterface.GetAllNetworkInterfaces() 里 Name 等于 KillSwitchPlanner.TunAlias(OrdinalIgnoreCase)且 OperationalStatus 为 Up 的第一个,取 GetIPProperties().GetIPv4Properties()?.Index;没有这样的网卡或取不到序号 → tunnelIndex 为 null。\n     · 路由:P/Invoke iphlpapi.dll 的 GetIpForwardTable2(AF_INET = 2)与 FreeMibTable,不起任何子进程。MIB_IPFORWARD_TABLE2:偏移 0 是 uint 条数,偏移 8 起是行,每行 104 字节;行内偏移 8 是 uint 网卡序号,偏移 16 起 4 字节是目的前缀的 IPv4 地址(网络字节序,按字节顺序就是点分四段),偏移 40 是 1 字节前缀长度。用 Marshal 按偏移读,读完必须 FreeMibTable(finally)。前缀写成 \"a.b.c.d/长度\"。\n     · internal static IReadOnlyList<TunnelRoute>? ReadIpv4Routes():返回码非 0 时返回 null。\n     · IsIntact():读路由得 null → null;Win32Exception、NetworkInformationException、DllNotFoundException、EntryPointNotFoundException、InvalidOperationException、PlatformNotSupportedException → null;其余用 TunnelHealth.IsIntact 的结果。\n   写法参照 winclient/WinClient.Core/Network/SystemTcpTable.cs。\n2. winclient/WinClient.Core/Client/ClientController.cs:\n   - 两个构造函数末尾各加可选参数 ITunnelHealthProbe? tunnelHealth = null(第一个转给第二个),存字段 private readonly ITunnelHealthProbe? tunnelHealth。\n   - 常量:internal static readonly TimeSpan TunnelRecheckDelay = TimeSpan.FromSeconds(5); internal const string TunnelBrokenJournal = \"巡检：隧道网卡不在线或隧道路由缺失，重启连接内核\";\n   - 加方法 private void PatrolTunnel():tunnelHealth 为 null、disposed、lifetime 已取消、或 machine.State 不是 Connected 时直接返回;tunnelHealth.IsIntact() 不是 false 时返回;否则 Schedule(TunnelRecheckDelay, RecheckTunnelAsync, \"隧道复查\")。上面一行中文注释:第一次看到先等 5 秒再看一次,重连中途换网卡那一下不算。\n   - 加方法 private async Task RecheckTunnelAsync():同样四个条件直接返回;IsIntact() 不是 false 时返回;WriteJournal(TunnelBrokenJournal);await ExecuteAsync(machine.Handle(new(ConnectionEventKind.TunnelDown)))。\n   - PatrolAsync 的 finally 里,await PatrolNicAsync() 之后、JournalPatrol() 之前调 PatrolTunnel()。PatrolNicAsync 里可能已经停掉隧道,PatrolTunnel 自己看状态,不用另外处理。\n   - 状态机、退避秒数、出口核验、断网保护、界面文字一个字不动。\n3. winclient/WinClient.Core/Client/ClientRuntime.cs:构造 ClientController 时传 tunnelHealth: new SystemTunnelHealthProbe()(测试包也传)。\n\n三、测试:新建 winclient/WinClient.Tests/TunnelSelfHealTests.cs(替身与定时器写法照 ConnectAbandonTests.cs,自己在文件里写一份私有的,不改那个文件;替身防火墙要能让 PatrolAsync 正常返回一份干净报告,写法看 KillSwitchPatrolTests.cs 或 ControllerTests.cs 里现成的)\n (1) BrokenTwiceRestartsKernelAndKeepsProtection:连上;探针返回 false;放行一次「巡检」;等到出现一个用途为「隧道复查」、时长等于 TunnelRecheckDelay 的定时;放行它;然后出现用途「退避」的 2 秒定时,放行;最后状态回到 Connected。断言:记录调用次序的 order 里第一次 start 之后依次是 stop、start;没有 remove;ProtectionActive 全程为真;Journal 里恰有一行等于 TunnelBrokenJournal。\n (2) IntactOnRecheckDoesNothing:巡检时 false、复查时 true:没有 stop,没有「退避」定时,Journal 里没有那一行,状态仍 Connected。\n (3) IntactOrUnknownSchedulesNoRecheck(Theory:true、null):放行一次巡检后等到下一次「巡检」定时排上,「隧道复查」一个都没有。\n (4) NoProbeSchedulesNoRecheck:不传探针,同上。\n (5) NotConnectedDoesNotProbe:连上后让隧道 Drop(进重连中,不放行退避),放行一次巡检:探针被调用 0 次。\n (6) RepeatedBreakRestartsAgain:第一次重启恢复 Connected 后再来一轮「巡检」+「隧道复查」都 false,又重启一次(order 里 stop、start 各多一次),没有 remove。\n (7) TunnelHealthNeedsEveryRouteOnTunnelInterface(纯函数):四条齐且序号对 → true;少任意一条 → false(四种各一);四条齐但有一条在别的序号上 → false;tunnelIndex 为 null → false;多出无关路由不影响。另断言 RequiredPrefixes 恰为 0.0.0.0/2、64.0.0.0/2、128.0.0.0/2、192.0.0.0/2。\n (8) SystemRouteReaderReturnsLoopbackNetwork(只在 Windows 上跑):ReadIpv4Routes() 不为 null,含 Prefix 为 \"127.0.0.0/8\" 的一条,且它的 InterfaceIndex 等于 NetworkInterface.LoopbackInterfaceIndex;new SystemTunnelHealthProbe().IsIntact() 不抛异常(本机没有隧道网卡时等于 false;有时不看值)。\n 既有测试不许改。若有既有测试变红,停下交 blocked 写 forks,不许改断言。\n\n四、文档(照原文标点写)\n1. docs/winclient/断网保护加固说明.md「连接期间巡检」一节「每轮按以下顺序执行：」的编号列表末尾,接着原有编号加一条:「看一次隧道网卡和隧道路由：状态是已连接时，隧道网卡 `YuanC-TUN` 不在线，或 `0.0.0.0/2`、`64.0.0.0/2`、`128.0.0.0/2`、`192.0.0.0/2` 四条路由有一条不在它上面，就等 5 秒再看一次；还是坏的，写一行连接记录「巡检：隧道网卡不在线或隧道路由缺失，重启连接内核」，走掉线重连，断网保护保持。读不出来不动作。2026-12-03 国内电脑实测：没有这一步时，停用再启用隧道网卡、或删掉这四条路由，200 秒都不恢复，结束内核后 6 秒恢复。」\n2. docs/winclient/架构说明.md「日志与生命周期」一节第二段末尾加一句:「巡检发现隧道网卡不在线或隧道路由缺失，等 5 秒复查仍是坏的，按掉线处理：重启连接内核，断网保护保持。」\n\n五、交活说明写清:改了哪几处;BUILD、T-HEAL、TEST 的结果。\n",
+  "background": "项目:Windows 客户端(.NET 9、C# 13)。winclient/WinClient.Core 是纯逻辑,测试 WinClient.Tests 只引用 Core。\n\n开工先读(全文):\n- winclient/WinClient.Core/Client/ClientController.cs\n- winclient/WinClient.Core/Network/SystemTcpTable.cs、winclient/WinClient.Core/Firewall/RouteGuard.cs、winclient/WinClient.Core/State/ConnectionStateMachine.cs\n- winclient/WinClient.Tests/ConnectAbandonTests.cs(替身与定时器写法)、KillSwitchPatrolTests.cs\n- docs/winclient/断网保护加固说明.md「连接期间巡检」一节、docs/winclient/架构说明.md「日志与生命周期」一节\n\n坑与规矩:\n- 本机是开发机:不许安装、启动、停止本产品的后台服务,不许改防火墙、改路由、动网卡、改注册表。\n- 本单不新增任何起进程的代码。\n- Schedule 绑着连接的 lifetime 和代数,断开、换连接时自动作废;复查用它,不另写定时。\n- 工位里不许装依赖;缺依赖、要改施工面外的文件、要放宽断言,停下交 blocked 并写 forks。\n- 命令单独一条执行:不要写 cd &&、管道、2>&1。\n- 构建前会自动取两个第三方件(winclient/third_party/cache/ 里有压缩包时不联网)。\n- 代码注释写中文,简短。",
+  "nonGoals": [
+    "不改状态机与退避",
+    "不改出口核验",
+    "不改断网保护规则、过滤层、路由守护",
+    "不改内核配置",
+    "不改界面",
+    "不打发布包,不改版本号,不做真机实测"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Network/TunnelHealthProbe.cs",
+    "winclient/WinClient.Core/Client/ClientController.cs",
+    "winclient/WinClient.Core/Client/ClientRuntime.cs",
+    "winclient/WinClient.Tests/TunnelSelfHealTests.cs",
+    "docs/winclient/断网保护加固说明.md",
+    "docs/winclient/架构说明.md"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "scripts/**",
+    "docs/design/**",
+    "docs/plans/**",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.App/**",
+    "winclient/WinClient.Core/Firewall/**",
+    "winclient/WinClient.Core/State/**",
+    "winclient/WinClient.Core/Diagnostics/**",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "T-HEAL",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~TunnelSelfHealTests|FullyQualifiedName~ControllerTests|FullyQualifiedName~KillSwitchPatrolTests|FullyQualifiedName~ConnectAbandonTests"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "新测试八条真跑到。旧代码证红由派单方手工做。"
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    }
+  ],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 5400,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件。",
+    "先写新测试。",
+    "照 goal 二改代码。",
+    "改文档。",
+    "BUILD、T-HEAL、TEST 全绿后交活。"
+  ]
+}
