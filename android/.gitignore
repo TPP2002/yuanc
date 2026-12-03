@@ -1,0 +1,7 @@
+.gradle/
+.kotlin/
+local.properties
+.idea/
+*.iml
+# 安卓内核库由 scripts/android/ 编出,不入库(锁文件 third_party/libbox.lock.json 入库)
+third_party/libbox/
