@@ -1,6 +1,6 @@
 [tool.pytest.ini_options]
-testpaths = ["node/tests", "authserver/tests"]
-pythonpath = ["node", "authserver"]
+testpaths = ["node/tests", "authserver/tests", "scripts/android/tests"]
+pythonpath = ["node", "authserver", "scripts/android"]
 
 [tool.ruff]
 line-length = 100
