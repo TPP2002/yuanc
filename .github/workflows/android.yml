@@ -1,0 +1,46 @@
+name: 安卓检查
+
+# 跑在哪和 ci.yml 一样由仓库变量 CI_RUNS_ON 定。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'node/exitnode/proxy/**'
+      - 'node/tests/golden/proxy/**'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'node/exitnode/proxy/**'
+      - 'node/tests/golden/proxy/**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ${{ vars.CI_RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        if: vars.CI_RUNS_ON == ''
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: 运行核心测试（Windows）
+        if: runner.os == 'Windows'
+        run: android\gradlew.bat --project-dir android --no-daemon --console=plain :core:test
+      - name: 运行核心测试
+        if: runner.os != 'Windows'
+        run: ./android/gradlew --project-dir android --no-daemon --console=plain :core:test
+      - name: 保存测试报告
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-reports
+          path: android/core/build/reports/tests
+          retention-days: 7

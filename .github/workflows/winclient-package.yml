@@ -11,12 +11,16 @@ on:
       - 'docs/**'
       - 'node/**'
       - 'authserver/**'
+      - 'android/**'
+      - 'scripts/android/**'
       - '**.md'
   pull_request:
     paths-ignore:
       - 'docs/**'
       - 'node/**'
       - 'authserver/**'
+      - 'android/**'
+      - 'scripts/android/**'
       - '**.md'
 
 permissions:
