@@ -1,9 +1,13 @@
 """验收脚本:安卓工程骨架与 core 模块(ANDROID-SCAFFOLD-1203)。
-用法:python <本文件> results|shape
+用法:python <本文件> test|results|shape
+  test     清掉旧结果,跑 core 单测,再按 results 判结果(调度台可能把每条验收派到不同机器,所以跑和判放在同一条里)
   results  读 android/core/build/test-results/test 下的 JUnit 结果:用例数不少于 80,失败、出错、跳过都是 0
   shape    核对模块形状:core 是纯 JVM 模块、测试读节点安卓黄金样本、包名与公开入口在位
 """
 
+import os
+import shutil
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -54,6 +58,20 @@ def results():
     return 0 if failures == errors == skipped == 0 else 1
 
 
+def test():
+    shutil.rmtree(RESULTS, ignore_errors=True)
+    windows = os.name == "nt"
+    wrapper = ANDROID / ("gradlew.bat" if windows else "gradlew")
+    argv = [str(wrapper), "--project-dir", str(ANDROID), "--no-daemon", "--console=plain", ":core:test"]
+    if windows:
+        argv = ["cmd", "/c", *argv]
+    flags = subprocess.CREATE_NO_WINDOW if windows else 0
+    code = subprocess.run(argv, cwd=ROOT, creationflags=flags).returncode
+    print(f"core 单测退出码 {code}")
+    verdict = results()
+    return code or verdict
+
+
 def shape():
     bad = []
     core = ANDROID / "core"
@@ -88,4 +106,4 @@ def shape():
 
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else ""
-    sys.exit({"results": results, "shape": shape}.get(command, lambda: print(__doc__) or 2)())
+    sys.exit({"test": test, "results": results, "shape": shape}.get(command, lambda: print(__doc__) or 2)())

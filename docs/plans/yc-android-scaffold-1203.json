@@ -48,37 +48,51 @@
     {
       "id": "CORE-TEST",
       "kind": "command",
-      "argv": ["cmd", "/c", "android\\gradlew.bat", "--project-dir", "android", "--no-daemon", "--console=plain", ":core:test"],
+      "argv": [
+        "python",
+        "-I",
+        "docs/plans/checks/yc_android_scaffold_1203.py",
+        "test"
+      ],
       "required": true,
       "timeoutSec": 2400,
-      "note": "core 单测全绿;首次会下载 Gradle 与依赖,较慢。"
-    },
-    {
-      "id": "RESULTS",
-      "kind": "command",
-      "argv": ["python", "-I", "docs/plans/checks/yc_android_scaffold_1203.py", "results"],
-      "required": true,
-      "timeoutSec": 120,
-      "note": "读上一步的测试结果:用例不少于 80,失败、出错、跳过都是 0。"
+      "note": "跑 core 单测并判结果:退出码为 0,用例不少于 80,失败、出错、跳过都是 0;首次会下载 Gradle 与依赖,较慢。"
     },
     {
       "id": "SHAPE",
       "kind": "command",
-      "argv": ["python", "-I", "docs/plans/checks/yc_android_scaffold_1203.py", "shape"],
+      "argv": [
+        "python",
+        "-I",
+        "docs/plans/checks/yc_android_scaffold_1203.py",
+        "shape"
+      ],
       "required": true,
       "timeoutSec": 120
     },
     {
       "id": "NODE-GOLDEN",
       "kind": "command",
-      "argv": ["python", "-m", "pytest", "-q", "node/tests/test_proxy_client_render.py"],
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "node/tests/test_proxy_client_render.py"
+      ],
       "required": true,
       "timeoutSec": 600
     },
     {
       "id": "RUFF",
       "kind": "command",
-      "argv": ["python", "-m", "ruff", "check", "."],
+      "argv": [
+        "python",
+        "-m",
+        "ruff",
+        "check",
+        "."
+      ],
       "required": true,
       "timeoutSec": 300
     }
@@ -94,6 +108,6 @@
     "按第二节搭工程。",
     "先写第五节测试,再按第三、四节写实现。",
     "按第六节改检查流程与开工须知。",
-    "CORE-TEST、RESULTS、SHAPE、NODE-GOLDEN、RUFF 全绿后交活;交活说明另写一段给不懂编程的人看的大白话总结。"
+    "CORE-TEST、SHAPE、NODE-GOLDEN、RUFF 全绿后交活;交活说明另写一段给不懂编程的人看的大白话总结。"
   ]
 }
