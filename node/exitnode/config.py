@@ -23,6 +23,8 @@ class Node:
     log_level: str = "INFO"
     time_zone: str = ""
     country: str = ""
+    # 安装时把 TCP 拥塞算法设为 BBR；改回 false 不会撤回已装的设置。
+    tcp_bbr: bool = True
 
 
 @dataclass

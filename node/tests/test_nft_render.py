@@ -97,10 +97,24 @@ def test_output_chain_sets_ttl_only_for_service_originated_connections():
     assert text.split("table inet exitnode {\n", 1)[1].split("    chain output {", 1)[0] == (
         original_chains
     )
+    # TTL 一律在自管规则表里只改隧道账户的出口连接,不用 sysctl;sysctl 只许 tcptune 用来设拥塞算法(NODE-TCP-BBR-1204)。
+    sysctl_allowed = {"node/exitnode/tcptune.py", "node/exitnode/manifest.py",
+                      "node/exitnode/cli.py"}
+    sysctl_files = set()
     for source in (Path(__file__).parents[1] / "exitnode").rglob("*.py"):
         content = source.read_text(encoding="utf-8")
         assert "ip_default_ttl" not in content
-        assert "sysctl" not in content
+        assert "hop_limit" not in content
+        if "sysctl" in content:
+            sysctl_files.add(source.relative_to(Path(__file__).parents[2]).as_posix())
+    assert sysctl_files <= sysctl_allowed
+    from exitnode import tcptune
+
+    # 拥塞算法只碰这一项，设置文件里除注释外的唯一一行必须是它。
+    assert tcptune.KEY == "net.ipv4.tcp_congestion_control"
+    settings = [line for line in tcptune.CONTENT.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")]
+    assert settings == ["net.ipv4.tcp_congestion_control = bbr"]
 
 
 def test_service_user_cannot_inject_rules():

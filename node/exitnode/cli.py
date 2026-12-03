@@ -12,7 +12,18 @@ import unicodedata
 import zipfile
 from pathlib import PurePosixPath
 
-from . import __version__, authdeploy, authsync, device, nft, publisher, report, service, systemd
+from . import (
+    __version__,
+    authdeploy,
+    authsync,
+    device,
+    nft,
+    publisher,
+    report,
+    service,
+    systemd,
+    tcptune,
+)
 from .admin import publish as winclient_publish
 from .admin import server as admin_server
 from .config import ConfigError, load
@@ -322,6 +333,17 @@ def _install(config, config_path, runner, manifest):
         apply("启用隧道服务",
               lambda: runner.run(["systemctl", "enable", "--now", service.UNIT]),
               {"kind": "systemctl", "unit": service.UNIT})
+        if config.node.tcp_bbr:
+            bbr = next((s for s in manifest.steps if s["step"] == tcptune.STEP), None)
+            # 与已有服务文件一样拒绝认领：撤回时不许删别人的文件。
+            if bbr is None and runner.exists(tcptune.DROPIN):
+                raise ValueError("已有同名系统设置文件未在本安装清单中，请联系维护人员")
+            # 这一步已装过就直接跳过，不探测也不调命令。
+            if (bbr is not None and bbr["done_at"]) or tcptune.available(runner):
+                apply(tcptune.STEP, lambda: tcptune.apply(runner),
+                      {"kind": "sysctl", "path": tcptune.DROPIN})
+            else:
+                successful.append("传输算法：内核没有 BBR，保持系统默认，跳过")
         # 只在开机时运行收尾，不加 --now。
         apply("启用更新收尾服务",
               lambda: runner.run(["systemctl", "enable", recover_unit]),

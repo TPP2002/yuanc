@@ -23,6 +23,8 @@ TRACE = CompletedResult(out="ip=203.0.113.9\nloc=AU\n")
 def fake(*, pairing=True):
     runner = FakeRunner(files={
         CONFIG: TEXT, BINARY: "测试内核",
+        # exitnode.tcptune.AVAILABLE：内核支持的拥塞算法清单。
+        "/proc/sys/net/ipv4/tcp_available_congestion_control": "reno cubic bbr\n",
         (Path(__file__).parents[1] / "exitnode" / "__init__.py").as_posix():
             '__version__ = "0.1.0"\n',
         SECRETS + "/hy2.crt": "测试证书",
@@ -41,6 +43,9 @@ def fake(*, pairing=True):
              "addr_info": [{"family": "inet", "scope": "global", "local": "192.0.2.2"}]}])),
         ("systemctl",): CompletedResult(),
         ("useradd",): CompletedResult(),
+        # exitnode.tcptune 安装 BBR 时调用的两条系统命令。
+        ("modprobe",): CompletedResult(),
+        ("sysctl",): CompletedResult(),
         ("nft", "-j"): CompletedResult(out='{"nftables":[]}'),
         ("nft", "-f"): CompletedResult(),
         (BINARY, "check"): CompletedResult(),
