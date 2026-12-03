@@ -1,6 +1,10 @@
 package com.yuanc.client.ui
 
 object UiTexts {
+    const val CONNECTION_CARD = "连接"
+    const val CONNECT = "连接"
+    const val DISCONNECT = "断开"
+    const val EXIT_PREFIX = "出口："
     const val TITLE = "澳洲出口"
     const val PAIRING = "配对文件"
     const val EMPTY = "还没有导入"

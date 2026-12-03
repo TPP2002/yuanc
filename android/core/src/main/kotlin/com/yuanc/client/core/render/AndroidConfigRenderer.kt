@@ -4,6 +4,8 @@ import com.yuanc.client.core.pairing.NodeInfo
 import kotlinx.serialization.json.*
 
 object AndroidConfigRenderer {
+    fun renderText(node: NodeInfo): String = render(node).toString()
+
     fun render(node: NodeInfo): JsonObject = buildJsonObject {
         put("log", buildJsonObject { put("disabled",true) })
         put("dns", buildJsonObject {
