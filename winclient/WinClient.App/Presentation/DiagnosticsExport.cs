@@ -54,7 +54,7 @@ public static class DiagnosticsExport
         var snapshot = ui.Snapshot;
         var apps = new JsonArray();
         foreach (var app in snapshot.RoutingApps) apps.Add(DiagnosticsRedactor.Redact(Path.GetFileName(app)));
-        return new JsonObject
+        var result = new JsonObject
         {
             ["version"] = DiagnosticsRedactor.Redact(ui.UiVersion),
             ["service_version"] = DiagnosticsRedactor.Redact(ui.ServiceVersion),
@@ -75,6 +75,13 @@ public static class DiagnosticsExport
             ["update_message"] = DiagnosticsRedactor.Redact(ui.UpdateMessage),
             ["leak_check"] = ui.LeakCheck is null ? null : DiagnosticsRedactor.Redact(ui.LeakCheck)
         };
+        if (snapshot.RoutingBypass.Length > 0)
+        {
+            var bypass = new JsonArray();
+            foreach (var app in snapshot.RoutingBypass) bypass.Add(DiagnosticsRedactor.Redact(Path.GetFileName(app)));
+            result.Insert(result.IndexOf("routing_apps") + 1, "routing_bypass", bypass);
+        }
+        return result;
     }
 
     private static JsonNode? ParseObject(string? text)

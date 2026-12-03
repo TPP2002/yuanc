@@ -17,7 +17,7 @@ public static class LeakReportFormatter
         {
             ["started_at"] = startedAt.ToString("yyyy-MM-ddTHH:mm:sszzz"),
             ["seconds"] = options.Seconds,
-            ["mode"] = options.AppsMode ? "apps" : "global",
+            ["mode"] = options.AppsMode ? "apps" : options.BypassMode ? "bypass" : "global",
             ["total"] = verdict?.Total ?? 0,
             ["tunnel"] = verdict?.Tunnel ?? 0,
             ["allowed"] = verdict?.Allowed ?? 0,
@@ -49,7 +49,7 @@ public static class LeakReportFormatter
         foreach (var flow in verdict.Suspicious.Take(SummaryLimit))
         {
             var program = flow.Process is null ? "未知程序" : Path.GetFileName(flow.Process);
-            var tag = !options.AppsMode ? "" : flow.Listed switch
+            var tag = options.BypassMode ? BypassTag(flow.Listed) : !options.AppsMode ? "" : flow.Listed switch
             {
                 true => " [名单程序]", false => " [名单外程序(按设计直连)]", _ => " [归属未知]"
             };
@@ -70,7 +70,8 @@ public static class LeakReportFormatter
     private static string Conclusion(LeakCheckOptions options, LeakCheckResult result)
     {
         if (result.ExitCode == 1)
-            return options.AppsMode ? "存在名单程序或归属未知的发往公网的流量。" : "物理网卡上有发往公网且不是节点或鉴权的流量。";
+            return options.BypassMode ? "物理网卡上有不属于直连名单、也不是节点或鉴权的发往公网的流量。" : options.AppsMode ? "存在名单程序或归属未知的发往公网的流量。" : "物理网卡上有发往公网且不是节点或鉴权的流量。";
+        if (options.BypassMode && result.Verdict is { Suspicious.Count: > 0 }) return "仅有直连名单程序的流量(按设计直连)。";
         if (result.Verdict is { Suspicious.Count: > 0 }) return "仅有名单外程序的直连流量(按设计直连)。";
         return "物理网卡上没有发往公网的非节点流量。";
     }
@@ -87,15 +88,15 @@ public static class LeakReportFormatter
         if (result.ExitCode == 1)
         {
             // 仅指定程序模式下,名单外程序的直连是按设计的,不算进可疑条数。
-            var bad = flows.Where(flow => !options.AppsMode || flow.Listed != false).ToArray();
+            var bad = flows.Where(flow => !(options.AppsMode || options.BypassMode) || flow.Listed != false).ToArray();
             lines.Add($"发现可疑流量：{bad.Length} 条，共 {bad.Sum(flow => flow.Count)} 个包。");
         }
-        else if (flows.Count > 0) lines.Add($"未发现可疑流量。名单外程序有 {flows.Count} 条直连，按设计直连。");
+        else if (flows.Count > 0) lines.Add(options.BypassMode ? $"未发现可疑流量。直连名单程序有 {flows.Count} 条直连，按设计直连。" : $"未发现可疑流量。名单外程序有 {flows.Count} 条直连，按设计直连。");
         else lines.Add("未发现可疑流量。");
         foreach (var flow in flows.Take(SummaryLimit))
         {
             var program = flow.Process is null ? "未知程序" : Path.GetFileName(flow.Process);
-            var tag = !options.AppsMode ? "" : flow.Listed switch
+            var tag = options.BypassMode ? BypassTag(flow.Listed) : !options.AppsMode ? "" : flow.Listed switch
             {
                 true => " [名单程序]", false => " [名单外程序(按设计直连)]", _ => " [归属未知]"
             };
@@ -111,4 +112,6 @@ public static class LeakReportFormatter
         if (reportPath is not null) lines.Add("报告：" + reportPath);
         return string.Join("\n", lines);
     }
+    private static string BypassTag(bool? listed) => listed switch
+    { false => " [直连名单程序(经连接内核,按设计直连)]", true => " [其他程序]", _ => " [归属未知]" };
 }

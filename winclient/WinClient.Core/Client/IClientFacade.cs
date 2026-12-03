@@ -8,6 +8,7 @@ public interface IClientFacade
     Task DisconnectAsync();
     Task SetRoutingAsync(string mode, IReadOnlyList<string> apps);
     Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren) => SetRoutingAsync(mode, apps);
+    Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren, IReadOnlyList<string>? bypass) => SetRoutingAsync(mode, apps, includeChildren);
     Task SetEnvironmentEnabledAsync(bool enabled);
     Task RestoreEnvironmentAsync();
     Task RedeemAsync(string code);

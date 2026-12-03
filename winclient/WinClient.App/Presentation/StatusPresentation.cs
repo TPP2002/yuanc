@@ -54,6 +54,7 @@ public static class StatusPresentation
                         primary = "连接";
                         subtitle = snapshot.RoutingMode == "apps"
                             ? $"点「连接」后,指定的 {snapshot.RoutingApps.Length} 个程序从澳洲出口上网"
+                            : snapshot.RoutingMode == "bypass" ? $"点「连接」后,除指定的 {snapshot.RoutingBypass.Length} 个程序外都从澳洲出口上网"
                             : "点「连接」后,所有程序都从澳洲出口上网";
                         break;
                     case ConnectionState.Connecting:

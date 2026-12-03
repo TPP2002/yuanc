@@ -17,6 +17,7 @@ public interface ITcpTable
 public sealed record ReapPolicy(bool AppsMode, IReadOnlyList<string> Apps, string KernelPath, IReadOnlyList<IPAddress> NodeIps, AuthEndpoint? Auth)
 {
     public bool IncludeTunnel { get; init; }
+    public bool KernelDirect { get; init; }
 }
 
 public sealed record ReapReport(int Reset, int Failed, int Remaining);
@@ -41,6 +42,7 @@ public static class StaleConnectionPlanner
         if (IsLocalExempt(entry.Local, policy.IncludeTunnel)) return false;
         if (!PublicAddress.IsPublic(entry.Remote)) return false;
         var path = entry.ProcessPath;
+        if (policy.KernelDirect && path is not null && SamePath(path, policy.KernelPath)) return false;
         if (path is not null && SamePath(path, policy.KernelPath) && policy.NodeIps.Contains(entry.Remote)) return false;
         if (policy.Auth is { } auth && path is not null && SamePath(path, auth.Program)
             && entry.Remote.Equals(auth.Address) && entry.RemotePort == auth.Port) return false;

@@ -14,6 +14,8 @@ public sealed record LeakCheckOptions(int Seconds, string? Node, string OutputDi
 {
     /// <summary>客户端连带范围匹配式(格式同 AppScope.Pattern);仅指定程序模式下由调用方填入。</summary>
     public IReadOnlyList<string>? AppPatterns { get; init; }
+    public bool BypassMode { get; init; }
+    public string? KernelPath { get; init; }
 }
 
 /// <summary>ExitCode:0 未发现可疑流量,1 发现可疑流量,2 无法检测(Verdict 为 null,Reason 给出中文原因)。</summary>
@@ -101,10 +103,10 @@ public sealed class LeakCapture(ICommandRunner runner, ITcpTable tcp, IUdpTable 
             var auth = options.Auth is { } endpoint ? new IPEndPoint(endpoint.Address, endpoint.Port) : null;
             var context = new LeakContext(local, nodes, auth, options.AppsMode, options.Apps)
             {
-                AppPatterns = options.AppPatterns
+                AppPatterns = options.AppPatterns, BypassMode = options.BypassMode, KernelPath = options.KernelPath
             };
             var verdict = LeakClassifier.Classify(PcapNgReader.Read(stream, localMacs), context, sampler.Owner);
-            return new(LeakClassifier.ExitCode(verdict, options.AppsMode), null, verdict);
+            return new(LeakClassifier.ExitCode(verdict, options.AppsMode || options.BypassMode), null, verdict);
         }
         catch (InvalidDataException) { return Unable("抓包文件格式不正确"); }
         catch (IOException) { return Unable("无法读取抓包文件"); }

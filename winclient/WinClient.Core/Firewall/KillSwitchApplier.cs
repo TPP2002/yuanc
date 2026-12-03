@@ -15,6 +15,7 @@ public interface IKillSwitch
 {
     void ExtendApps(IReadOnlyList<string> programs) { }
     Task ApplyAppsAsync(IReadOnlyList<string> programs) => throw new InvalidOperationException("当前断网保护不支持仅指定程序模式。");
+    Task ApplyBypassAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, int realityPort, AuthEndpoint? auth = null) => throw new InvalidOperationException("当前断网保护不支持指定程序直连模式。");
     Task ApplyAppsAsync(IReadOnlyList<string> programs, IReadOnlyList<string> filterPrograms) => ApplyAppsAsync(programs);
     Task<PatrolReport> PatrolAsync(IReadOnlyList<string> expectedRules, bool enforceDefaultBlock) => PatrolAsync(expectedRules);
     Task<PatrolReport> PatrolAsync(IReadOnlyList<string> expectedRules, bool enforceDefaultBlock, CancellationToken token) => PatrolAsync(expectedRules, enforceDefaultBlock);
@@ -64,6 +65,7 @@ public sealed class KillSwitchApplier : IKillSwitch
     private readonly HashSet<string> appsExtra = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> installedExtra = new(StringComparer.OrdinalIgnoreCase);
     private AuthEndpoint? lastAuth;
+    private bool kernelDirect;
     private readonly SemaphoreSlim gate = new(1, 1);
     public string StatePath { get; }
     public bool HasPendingState => File.Exists(StatePath);
@@ -141,12 +143,21 @@ public sealed class KillSwitchApplier : IKillSwitch
         ApplyAsync(ips, program, hy2Port, 443, auth);
     public Task UpdateNodeAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port) =>
         UpdateNodeAsync(ips, program, hy2Port, 443);
-    public Task ApplyAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, int realityPort, AuthEndpoint? auth = null) =>
-        ExecuteAsync(KillSwitchPlanner.Plan(ips, KillSwitchPlanner.TunAlias, program, hy2Port, KillSwitchMode.Apply, realityPort, auth),
+    public Task ApplyAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, int realityPort, AuthEndpoint? auth = null)
+    {
+        kernelDirect = false;
+        return ExecuteAsync(KillSwitchPlanner.Plan(ips, KillSwitchPlanner.TunAlias, program, hy2Port, KillSwitchMode.Apply, realityPort, auth),
             () => WfpPlanner.PlanGlobal(ips, program, hy2Port, realityPort, auth), rememberAuth: true, auth: auth, installRoutes: true, phase: "套用");
+    }
+    public Task ApplyBypassAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, int realityPort, AuthEndpoint? auth = null)
+    {
+        kernelDirect = true;
+        return ExecuteAsync(KillSwitchPlanner.Plan(ips, KillSwitchPlanner.TunAlias, program, hy2Port, KillSwitchMode.Apply, realityPort, auth, kernelDirect: true),
+            () => WfpPlanner.PlanGlobal(ips, program, hy2Port, realityPort, auth, kernelDirect: true), rememberAuth: true, auth: auth, installRoutes: true, phase: "套用直连名单");
+    }
     public Task UpdateNodeAsync(IReadOnlyList<IPAddress> ips, string program, int hy2Port, int realityPort) =>
         ExecuteAsync(KillSwitchPlanner.UpdateNode(ips, program, hy2Port, realityPort),
-            () => WfpPlanner.PlanGlobal(ips, program, hy2Port, realityPort, lastAuth), phase: "换节点");
+            () => WfpPlanner.PlanGlobal(ips, program, hy2Port, realityPort, lastAuth, kernelDirect), phase: "换节点");
     public Task RemoveAsync() => ExecuteAsync([new RemoveRulesByPrefix(KillSwitchPlanner.Prefix), new RestoreProfileDefault()], remove: true, phase: "撤销");
 
     public async Task<bool> RefreshAuthAsync(AuthEndpoint auth)
@@ -156,7 +167,7 @@ public sealed class KillSwitchApplier : IKillSwitch
         try
         {
             var record = KillSwitchRecord.Read(StatePath);
-            if (record is null || record.Mode != "global" || record.Has((AddRule)actions[0])) return false;
+            if (record is null || record.Mode is not ("global" or "bypass") || record.Has((AddRule)actions[0])) return false;
             var wfpFailed = false;
             if (wfp is not null && !File.Exists(wfpOffPath) && record.Node() is { } node)
             {
@@ -165,7 +176,7 @@ public sealed class KillSwitchApplier : IKillSwitch
                     // 过滤层里本来有本项目的过滤器才重装;内核路径、节点地址和端口照记录里的两条节点放行。
                     lock (wfpSync) if (wfp.ListFilterNames().Count > 0)
                     {
-                        var policy = WfpPlanner.PlanGlobal(node.Ips, node.Program, node.Hy2Port, node.RealityPort, auth);
+                        var policy = WfpPlanner.PlanGlobal(node.Ips, node.Program, node.Hy2Port, node.RealityPort, auth, record.Mode == "bypass");
                         wfp.Install(policy);
                         wfpPolicy = policy;
                         lastAuth = auth;
@@ -184,14 +195,17 @@ public sealed class KillSwitchApplier : IKillSwitch
     public Task ApplyAppsAsync(IReadOnlyList<string> programs) => ApplyAppsAsync(programs, programs);
 
     /// <summary>防火墙规则按用户所选程序;过滤层按连带范围内的全部程序文件(filterPrograms)。</summary>
-    public Task ApplyAppsAsync(IReadOnlyList<string> programs, IReadOnlyList<string> filterPrograms) =>
-        ExecuteAsync(KillSwitchPlanner.PlanApps(programs), () =>
+    public Task ApplyAppsAsync(IReadOnlyList<string> programs, IReadOnlyList<string> filterPrograms)
+    {
+        kernelDirect = false;
+        return ExecuteAsync(KillSwitchPlanner.PlanApps(programs), () =>
         {
             appsPrograms = filterPrograms.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var combined = appsPrograms.Concat(appsExtra.Except(appsPrograms, StringComparer.OrdinalIgnoreCase)
                 .Take(Math.Max(0, 2080 - appsPrograms.Count))).ToArray();
             return WfpPlanner.PlanApps(combined);
         }, rememberAuth: true, phase: "套用指定程序", appsMode: true);
+    }
 
     public void ExtendApps(IReadOnlyList<string> programs)
     {
@@ -364,6 +378,7 @@ public sealed class KillSwitchApplier : IKillSwitch
     // 仅在既有 gate 内调用。移除失败不遮蔽先前的防火墙异常。
     private bool RemoveWfp()
     {
+        kernelDirect = false;
         lock (wfpSync)
         {
         try

@@ -29,7 +29,7 @@ public static class BrowserVerifyPage
         #summary { font-weight:600; } button { font:inherit; margin-top:20px; padding:8px 16px; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:6px; cursor:pointer; } button:disabled { cursor:wait; } a { color:var(--info); } footer { margin-top:16px; }
         </style>
         </head>
-        <body data-mode="{{{(context.RoutingMode == "apps" ? "apps" : "global")}}}" data-env="{{{(context.EnvironmentEnabled ? "on" : "off")}}}">
+        <body data-mode="{{{(context.RoutingMode == "apps" ? "apps" : context.RoutingMode == "bypass" ? "bypass" : "global")}}}" data-env="{{{(context.EnvironmentEnabled ? "on" : "off")}}}">
         <h1>浏览器复核</h1>
         <p>本页只读取这个浏览器自己报告的信息,不改任何设置;结果只代表当前打开本页的浏览器配置档。要在澳洲专用浏览器里核对,把地址栏里的地址复制到那个浏览器打开即可。</p>
         <p id="summary" role="status" aria-live="polite">正在检查…</p>
@@ -156,6 +156,7 @@ public static class BrowserVerifyPage
             const ipLine = lines.find(line => line.startsWith('ip='));
             const ip = ipLine ? ipLine.slice(3).trim() : '未提供';
             if (document.body.dataset.mode === 'apps') show(5, '信息', 'loc=' + loc + '、ip=' + ip + ';仅指定程序模式只有名单里的程序经出口,本结果只代表打开本页的浏览器');
+            else if (document.body.dataset.mode === 'bypass' && loc !== expectedCountry) show(5, '信息', '出口不在澳洲:loc=' + loc + '、ip=' + ip + ';这个浏览器在直连名单里属正常,不在名单里请联系管理员');
             else show(5, loc === expectedCountry ? '通过' : '未通过', loc === expectedCountry ? 'loc=' + loc + '、ip=' + ip : '出口不在澳洲:loc=' + loc + '、ip=' + ip);
           } catch {
             show(5, '无法核验', '出口请求失败或被浏览器跨站限制拦下;'); manualTrace();

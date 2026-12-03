@@ -62,7 +62,7 @@ public sealed class RoutingTests
             && outbound.GetString() is "block" or "dns-out");
     }
     [Theory]
-    [InlineData("bad", "C:\\app.exe", "代理范围只能是全部流量或仅指定程序。")]
+    [InlineData("bad", "C:\\app.exe", "代理范围只能是全部流量、仅指定程序或指定程序直连。")]
     [InlineData("apps", "app.exe", "程序路径必须是以 .exe 结尾的完整路径。")]
     [InlineData("apps", "C:\\app.txt", "程序路径必须是以 .exe 结尾的完整路径。")]
     [InlineData("apps", "C:\\dir\\..\\app.exe", "程序路径必须是以 .exe 结尾的完整路径。")]

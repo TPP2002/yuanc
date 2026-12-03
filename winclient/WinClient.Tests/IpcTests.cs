@@ -15,6 +15,23 @@ namespace WinClient.Tests;
 public sealed class IpcTests
 {
     [Fact]
+    public async Task BypassListIsForwardedToFacade()
+    {
+        using var temp = new TempDirectory();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var facade = new FakeFacade();
+        var server = new ControlServer(facade, new DesiredStateStore(temp.Path));
+        var (peer, host) = DuplexStream.Pair();
+        var serving = server.ServeAsync(host, stop.Token);
+        using (var client = new ControlClient(peer))
+        {
+            var response = await client.SendAsync("set_routing", mode: "bypass", apps: [], bypass: [RoutingTests.Chrome], cancellationToken: stop.Token);
+            Assert.True(response.Ok);
+            Assert.Equal(new[] { RoutingTests.Chrome }, facade.Bypass);
+        }
+        await serving.WaitAsync(stop.Token);
+    }
+    [Fact]
     public async Task RoutingChildrenIsForwardedToFacade()
     {
         using var temp = new TempDirectory();
@@ -663,6 +680,9 @@ public sealed class IpcTests
 
     private sealed class FakeFacade : IClientFacade
     {
+        public IReadOnlyList<string>? Bypass { get; private set; }
+        public Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren, IReadOnlyList<string>? bypass)
+        { Bypass = bypass; return SetRoutingAsync(mode, apps, includeChildren); }
         public bool? Children { get; private set; }
         public Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren)
         { Children = includeChildren; return SetRoutingAsync(mode, apps); }

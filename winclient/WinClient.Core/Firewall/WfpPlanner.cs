@@ -31,7 +31,7 @@ public static class WfpPlanner
     private static bool IsV4(WfpLayer layer) => layer is WfpLayer.ConnectV4 or WfpLayer.AcceptV4;
 
     public static IReadOnlyList<WfpFilterSpec> PlanGlobal(IReadOnlyList<IPAddress> nodeIps,
-        string programPath, int hy2Port, int realityPort = 443, AuthEndpoint? auth = null)
+        string programPath, int hy2Port, int realityPort = 443, AuthEndpoint? auth = null, bool kernelDirect = false)
     {
         // 保持 KillSwitchPlanner.NodeRules 的校验次序、参数名和报错文字。
         var program = programPath;
@@ -71,6 +71,7 @@ public static class WfpPlanner
         if (auth is not null)
             result.Add(new(Prefix + "Auth", WfpLayer.ConnectV4, WfpAction.Permit, ExactPermitWeight,
                 auth.Program, [auth.Address + "/32"], Protocol: "TCP", RemotePort: auth.Port));
+        if (kernelDirect) result.Add(new(Prefix + "KernelDirect", WfpLayer.ConnectV4, WfpAction.Permit, ExactPermitWeight, program));
         foreach (var layer in Layers)
             result.Add(new(Prefix + "Block-" + layer, layer, WfpAction.Block, BlockWeight));
         // 源地址是隧道地址、却要从物理网卡出去的包一律拦下。

@@ -40,6 +40,7 @@ public sealed class ClientRuntime : IClientFacade, IDisposable
     public Task DisconnectAsync() => Controller.DisconnectAsync();
     public Task SetRoutingAsync(string mode, IReadOnlyList<string> apps) => Controller.SetRoutingAsync(mode, apps);
     public Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren) => Controller.SetRoutingAsync(mode, apps, includeChildren);
+    public Task SetRoutingAsync(string mode, IReadOnlyList<string> apps, bool? includeChildren, IReadOnlyList<string>? bypass) => Controller.SetRoutingAsync(mode, apps, includeChildren, bypass);
     public Task SetEnvironmentEnabledAsync(bool enabled) => Controller.SetEnvironmentEnabledAsync(enabled);
     public Task RestoreEnvironmentAsync() => Controller.ForceRestoreEnvironmentAsync();
     public Task RedeemAsync(string code) => Controller.RedeemAsync(code);

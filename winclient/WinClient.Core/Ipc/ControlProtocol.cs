@@ -10,7 +10,7 @@ using System.Reflection;
 namespace WinClient.Core.Ipc;
 
 public sealed record ControlRequest(long Id, string Op, string? Code = null, string? PairingJson = null, bool? Enabled = null,
-    string? Mode = null, string[]? Apps = null, bool? Children = null);
+    string? Mode = null, string[]? Apps = null, bool? Children = null, string[]? Bypass = null);
 public sealed record ControlResponse(long? Id, bool Ok, string? Error = null, ControlSnapshot? Snapshot = null, string? Audit = null, string? SelfCheck = null, string? Diagnostics = null, string? LeakCheck = null);
 public sealed record SnapshotEvent(string Event, ControlSnapshot Snapshot);
 public sealed record ControlSnapshot(ConnectionState State, string Status, string Message, bool ProtectionActive)
@@ -32,6 +32,8 @@ public sealed record ControlSnapshot(ConnectionState State, string Status, strin
         init => routingApps = value.Length == 0 ? [] : value;
     }
     public bool RoutingChildren { get; init; } = true;
+    private readonly string[] routingBypass = [];
+    public string[] RoutingBypass { get => routingBypass; init => routingBypass = value.Length == 0 ? [] : value; }
     private readonly string[] routingLearned = [];
     public string[] RoutingLearned { get => routingLearned; init => routingLearned = value.Length == 0 ? [] : value; }
     public string ServiceVersion { get; init; } = CurrentVersion;
@@ -39,11 +41,11 @@ public sealed record ControlSnapshot(ConnectionState State, string Status, strin
     public static implicit operator ControlSnapshot(ClientSnapshot value) => new(value.State, value.Status, value.Message, value.ProtectionActive)
     { Mode = value.Mode, ExitStatus = value.ExitStatus, ExitIp = value.ExitIp, GuardStatus = value.GuardStatus,
         EnvironmentEnabled = value.EnvironmentEnabled, EnvironmentStatus = value.EnvironmentStatus, SelfCheckStatus = value.SelfCheckStatus,
-        RoutingMode = value.RoutingMode, RoutingApps = value.RoutingApps, RoutingChildren = value.RoutingChildren, RoutingLearned = value.RoutingLearned };
+        RoutingMode = value.RoutingMode, RoutingApps = value.RoutingApps, RoutingBypass = value.RoutingBypass, RoutingChildren = value.RoutingChildren, RoutingLearned = value.RoutingLearned };
     public static implicit operator ClientSnapshot(ControlSnapshot value) => new(value.State, value.Status, value.Message, value.ProtectionActive)
     { Mode = value.Mode, ExitStatus = value.ExitStatus, ExitIp = value.ExitIp, GuardStatus = value.GuardStatus,
         EnvironmentEnabled = value.EnvironmentEnabled, EnvironmentStatus = value.EnvironmentStatus, SelfCheckStatus = value.SelfCheckStatus,
-        RoutingMode = value.RoutingMode, RoutingApps = value.RoutingApps, RoutingChildren = value.RoutingChildren, RoutingLearned = value.RoutingLearned };
+        RoutingMode = value.RoutingMode, RoutingApps = value.RoutingApps, RoutingBypass = value.RoutingBypass, RoutingChildren = value.RoutingChildren, RoutingLearned = value.RoutingLearned };
 }
 
 public static class ControlProtocol

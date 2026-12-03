@@ -10,6 +10,19 @@ namespace WinClient.UiTests;
 
 public class DiagnosticsExportTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BypassDiagnosticsExportsOnlyRedactedNonemptyList(bool present)
+    {
+        var snapshot = new ClientSnapshot(ConnectionState.Disconnected, "", "", false)
+        { RoutingBypass = present ? [@"C:\Users\alice\App\direct.exe"] : [] };
+        var text = DiagnosticsExport.Compose(Ui(snapshot), Now, null, null, null, null);
+        var ui = JsonNode.Parse(text)!["ui"]!.AsObject();
+        Assert.Equal(present, ui.ContainsKey("routing_bypass"));
+        if (present) Assert.Equal("direct.exe", ui["routing_bypass"]![0]!.GetValue<string>());
+        Assert.DoesNotContain("alice", text);
+    }
     private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-11-28T01:02:03Z");
 
     private static UiDiagnostics Ui(ClientSnapshot? snapshot = null) => new("0.1.0", "0.1.0", "Ready",

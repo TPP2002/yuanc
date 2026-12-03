@@ -305,7 +305,7 @@ public static class DiagnosticsCollector
         if (snapshot is null) return null;
         var apps = new JsonArray();
         foreach (var app in snapshot.RoutingApps) apps.Add(DiagnosticsRedactor.Redact(Path.GetFileName(app)));
-        return new JsonObject
+        var result = new JsonObject
         {
             ["state"] = snapshot.State.ToString(),
             ["status"] = DiagnosticsRedactor.Redact(snapshot.Status),
@@ -320,6 +320,13 @@ public static class DiagnosticsCollector
             ["routing_mode"] = DiagnosticsRedactor.Redact(snapshot.RoutingMode),
             ["routing_apps"] = apps
         };
+        if (snapshot.RoutingBypass.Length > 0)
+        {
+            var bypass = new JsonArray();
+            foreach (var app in snapshot.RoutingBypass) bypass.Add(DiagnosticsRedactor.Redact(Path.GetFileName(app)));
+            result["routing_bypass"] = bypass;
+        }
+        return result;
     }
 
     private static JsonObject? BuildWfp(IReadOnlyList<string>? names)
