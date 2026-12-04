@@ -4,6 +4,9 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val libboxLock = groovy.json.JsonSlurper().parse(rootProject.file("third_party/libbox.lock.json")) as Map<*, *>
+val kernelVersion = ((libboxLock["singbox"] as Map<*, *>)["tag"] as String).removePrefix("v")
+
 android {
     namespace = "com.yuanc.client"
     compileSdk = 35
@@ -14,6 +17,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "KERNEL_VERSION", "\"$kernelVersion\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
     buildFeatures { compose = true; aidl = true; buildConfig = true }
