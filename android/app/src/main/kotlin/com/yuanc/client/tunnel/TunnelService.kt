@@ -114,9 +114,9 @@ class TunnelService : VpnService() {
             return
         }
         publish(TunnelSnapshot(state = ConnectionState.Connected))
-        exitChecker = ExitChecker(scope, pairing.node.host, ExitProbe(connectivity)::probe, log) { status, hint ->
+        exitChecker = ExitChecker(scope, pairing.node.host, ExitProbe(connectivity)::probe, log) { status, hint, address ->
             val current = TunnelStatusHub.snapshot.value
-            if (current.state == ConnectionState.Connected) publish(current.copy(exit = status, hint = hint))
+            if (current.state == ConnectionState.Connected) publish(current.copy(exit = status, hint = hint, exitIp = address))
         }
         exitChecker?.start()
     }
@@ -148,7 +148,7 @@ class TunnelService : VpnService() {
 
     private fun publish(snapshot: TunnelSnapshot) {
         TunnelStatusHub.publish(snapshot)
-        if (foreground && snapshot.state in listOf(ConnectionState.Connecting, ConnectionState.Connected)) {
+        if (foreground && snapshot.state in listOf(ConnectionState.Connecting, ConnectionState.Connected, ConnectionState.Reconnecting)) {
             try {
                 startForeground(TunnelNotification.ID, notification.build(snapshot))
             } catch (error: Exception) {

@@ -61,4 +61,25 @@ class ExitCheckCycleTests {
         assertThrows(IllegalStateException::class.java) { cycle.onResult(null) }
         assertThrows(IllegalStateException::class.java) { cycle.probeStarting() }
     }
+    @Test fun addressTracksResultsAndRetries() {
+        cycle.start()
+        cycle.onResult(ExitProbeResult("1.2.3.4", null))
+        assertEquals("1.2.3.4", cycle.address)
+        cycle.onResult(null)
+        assertEquals("1.2.3.4", cycle.address)
+        cycle.onResult(ExitProbeResult("1.2.3.5", null))
+        assertEquals("1.2.3.5", cycle.address)
+    }
+    @Test fun addressClearsOnFailureStartAndStop() {
+        cycle.start()
+        cycle.onResult(ExitProbeResult("1.2.3.4", null))
+        failureRound()
+        assertNull(cycle.address)
+        cycle.onResult(ExitProbeResult("1.2.3.4", null))
+        cycle.start()
+        assertNull(cycle.address)
+        cycle.onResult(ExitProbeResult("1.2.3.4", null))
+        cycle.stop()
+        assertNull(cycle.address)
+    }
 }

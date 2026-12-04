@@ -13,6 +13,21 @@ import org.junit.jupiter.params.provider.Arguments
 import java.io.File
 
 class PairingTests {
+    @Test fun optionalMetadataPreservesStrings() {
+        val root = JsonObject(document() + mapOf("device_name" to JsonPrimitive(" 手机 "), "exported_at" to JsonPrimitive(" 2026-12-04 ")))
+        val pair = parsed(root)
+        assertEquals(" 手机 ", pair.deviceName)
+        assertEquals(" 2026-12-04 ", pair.exportedAt)
+    }
+    @Test fun missingBlankAndNonStringMetadataAreNull() {
+        val original = document().filterKeys { it != "device_name" && it != "exported_at" }
+        val variants = listOf(emptyMap(), mapOf("device_name" to JsonPrimitive("  "), "exported_at" to JsonPrimitive(" ")), mapOf("device_name" to JsonPrimitive(42), "exported_at" to JsonPrimitive(false)))
+        variants.forEach { values ->
+            val pair = parsed(JsonObject(original + values))
+            assertNull(pair.deviceName)
+            assertNull(pair.exportedAt)
+        }
+    }
     companion object {
         private val json = Json
         private val dir = File(System.getProperty("yc.repoRoot"), "node/tests/golden/proxy")

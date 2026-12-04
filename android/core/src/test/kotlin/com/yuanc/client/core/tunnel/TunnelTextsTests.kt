@@ -17,8 +17,21 @@ class TunnelTextsTests {
         assertEquals("连接状态", TunnelTexts.NOTIFICATION_CHANNEL)
         assertEquals("澳洲出口", TunnelTexts.NOTIFICATION_TITLE)
         assertEquals("断开", TunnelTexts.NOTIFICATION_DISCONNECT)
-        assertEquals("已连接 · 与澳洲节点一致", TunnelTexts.notificationText(TunnelSnapshot(ConnectionState.Connected, ExitStatus.Verified)))
-        assertEquals("连接中", TunnelTexts.notificationText(TunnelSnapshot(state = ConnectionState.Connecting)))
+        assertEquals("已连接 · 出口与澳洲节点一致", TunnelTexts.notificationText(TunnelSnapshot(ConnectionState.Connected, ExitStatus.Verified)))
+        assertEquals("正在连接", TunnelTexts.notificationText(TunnelSnapshot(state = ConnectionState.Connecting)))
         assertEquals("需人工处理", TunnelTexts.notificationText(TunnelSnapshot(state = ConnectionState.NeedsManual)))
+    }
+    @Test fun allNotificationOutcomes() {
+        val cases = mapOf(
+            ExitStatus.Unchecked to "已连接 · 正在核验出口",
+            ExitStatus.Checking to "已连接 · 正在核验出口",
+            ExitStatus.Verified to "已连接 · 出口与澳洲节点一致",
+            ExitStatus.Mismatch to "已连接 · 出口与澳洲节点不一致",
+            ExitStatus.Unverifiable to "已连接 · 出口无法核验",
+        )
+        cases.forEach { (status, expected) ->
+            assertEquals(expected, TunnelTexts.notificationText(TunnelSnapshot(ConnectionState.Connected, status)))
+        }
+        assertEquals("正在重连", TunnelTexts.notificationText(TunnelSnapshot(state = ConnectionState.Reconnecting)))
     }
 }

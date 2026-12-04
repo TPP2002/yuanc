@@ -38,7 +38,7 @@ class TunnelNotification(private val service: Service) {
         service.packageManager.getLaunchIntentForPackage(service.packageName)?.let {
             builder.setContentIntent(PendingIntent.getActivity(service, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         }
-        if (snapshot.state == ConnectionState.Connecting || snapshot.state == ConnectionState.Connected) {
+        if (snapshot.state in listOf(ConnectionState.Connecting, ConnectionState.Connected, ConnectionState.Reconnecting)) {
             val stop = Intent(TunnelContract.ACTION_STOP).setComponent(ComponentName(service, TunnelService::class.java))
             val pending = PendingIntent.getService(service, 0, stop, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             builder.addAction(0, TunnelTexts.NOTIFICATION_DISCONNECT, pending)
