@@ -315,6 +315,9 @@ def check_ui_rules():
                 bad.append(f"{rel}:出现「{needle}」:{why}")
         if "rememberInfiniteTransition" in code and path.name != "StatusTile.kt":
             bad.append(f"{rel}:无限动画只许在 ui/StatusTile.kt 里,经动效门")
+        # 负责人 2026-12-04 否了卡片套卡片:页面里不画带边框的框;描边只留给 Controls.kt 的按钮、单选圆点、焦点框和 StatusTile.kt 的瓦片外圈
+        if re.search(r"\.border\(", code) and path.name not in ("Controls.kt", "StatusTile.kt"):
+            bad.append(f"{rel}:描边只许在 ui/Controls.kt、ui/StatusTile.kt 里用;页面不画带边框的卡片和框,分组靠小节标题、留白和分隔线")
     if (UI / "HomeScreen.kt").exists():
         bad.append("ui/HomeScreen.kt 应删掉,由 AppScreen 与四个页面取代")
     main_text = "\n".join(read(p) for p in sources(APP_MAIN, (".kt", ".xml")))
