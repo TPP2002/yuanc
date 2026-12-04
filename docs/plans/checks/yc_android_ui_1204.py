@@ -1,4 +1,4 @@
-"""验收脚本:安卓 App 四页签界面、连接瓦片、关于与开源许可(ANDROID-UI-1203,工单 yc-android-ui-1204)。
+"""验收脚本:安卓 App 四页签界面、连接状态圆、关于与开源许可(ANDROID-UI-1203,工单 yc-android-ui-1204)。
 用法:python -I <本文件> shape|core|app|deps
   shape  静态核对:文件分工、正式文字、色值与字号只在令牌文件、动效门、调试预览只进调试包、许可证资产、构建文件
   core   清掉旧结果,经 scripts/android/gradle.py --no-libbox 跑 core 单测并判条数
@@ -123,7 +123,7 @@ APP_NEEDED = {
     "ui/Theme.kt": ["isSystemInDarkTheme()"],
     "ui/Motion.kt": ["Settings.Global.ANIMATOR_DURATION_SCALE", "ContentObserver", "registerContentObserver",
                      "unregisterContentObserver", "LocalAnimationsOn"],
-    "ui/StatusTile.kt": ["PathParser", "rememberInfiniteTransition", "LocalAnimationsOn.current"],
+    "ui/StatusTile.kt": ["PathParser", "rememberInfiniteTransition", "LocalAnimationsOn.current", "sweepGradient"],
     "ui/Controls.kt": [],
     "ui/AppScreen.kt": ["BackHandler", "rememberSaveable"],
     "ui/ConnectPage.kt": ["ConnectionView.hero(", "ConnectionView.message(", "ConnectionView.exitRow(",
@@ -315,7 +315,7 @@ def check_ui_rules():
                 bad.append(f"{rel}:出现「{needle}」:{why}")
         if "rememberInfiniteTransition" in code and path.name != "StatusTile.kt":
             bad.append(f"{rel}:无限动画只许在 ui/StatusTile.kt 里,经动效门")
-        # 负责人 2026-12-04 否了卡片套卡片:页面里不画带边框的框;描边只留给 Controls.kt 的按钮、单选圆点、焦点框和 StatusTile.kt 的瓦片外圈
+        # 负责人 2026-12-04 否了卡片套卡片:页面里不画带边框的框;描边只留给 Controls.kt 的按钮、单选圆点、焦点框和 StatusTile.kt 的状态圆外圈
         if re.search(r"\.border\(", code) and path.name not in ("Controls.kt", "StatusTile.kt"):
             bad.append(f"{rel}:描边只许在 ui/Controls.kt、ui/StatusTile.kt 里用;页面不画带边框的卡片和框,分组靠小节标题、留白和分隔线")
     if (UI / "HomeScreen.kt").exists():
