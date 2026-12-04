@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>安卓客户端手机样张</title>
-<meta name="description" content="澳洲出口安卓 App 的施工靶子:连接页六种状态、深色、另外三个页签与关于、开源许可。本页 CSS 即安卓界面的令牌与组件尺寸正本;颜色、瓦片与电脑版 DESIGN.md 同一套。">
+<meta name="description" content="澳洲出口安卓 App 的施工靶子:连接页六种状态、深色、另外三个页签与关于、开源许可。本页 CSS 即安卓界面的令牌与组件尺寸正本;颜色与状态记号与电脑版 DESIGN.md 同一套。">
 <style>
 /* ============================================================
    令牌层:与 docs/design/2026-10-22-客户端界面/样张-主窗口.html 一字不差(电脑版正本),
@@ -37,6 +37,8 @@
   --phone-w: 412px; --phone-h: 915px;
   --inset-top: 32px; --inset-bottom: 24px;   /* 系统状态栏与手势条,App 只留空,不画 */
   --appbar-h: 56px; --tabbar-h: 64px; --touch: 48px; --row-h: 48px; --label-w: 64px;
+  --fs-hero: 1.75rem;   /* 连接页状态名 */
+  --orbit: 1.6s; --orbit-fast: 1.1s; --wave: 3s;   /* 状态圆:灯条转一圈、波纹扩散一次 */
   color-scheme: light;
 }
 .dark {
@@ -69,7 +71,7 @@ figcaption b { color: #1a1a19; }
 /* ============================================================
    手机画面(以下是施工方要照着写进 Compose 的样式)
    不套框:页面上不放卡片,也不给行加底色和边框。分组靠小节标题、留白和 1dp 分隔线;
-   整个 App 唯一带框的是连接页的状态瓦片,浮在页面上的只有确认框。
+   连接页的状态圆是整页的主角;浮在页面上的只有确认框。
    ============================================================ */
 .phone { position: relative; display: flex; flex-direction: column; width: var(--phone-w); height: var(--phone-h); overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--cn); font-size: var(--fs-base); line-height: 1.5; border-radius: 28px; outline: 1px solid #c9c9c6; }
 .inset-top { height: var(--inset-top); flex: none; }
@@ -99,16 +101,16 @@ figcaption b { color: #1a1a19; }
 .list { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .list > * + * { border-top: 1px solid var(--line); }
 
-/* 连接页顶部:瓦片 + 状态名 + 两行高的副标题(固定高度),下排整宽主按钮;直接放在页面上,主按钮位置在任何状态下不动 */
-.hero { padding-top: var(--s3); }
-.hero .top { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: var(--s4); align-items: start; }
-.hero .state { font-size: var(--fs-xl); font-weight: 700; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hero .sub { height: calc(var(--fs-sm) * 1.5 * 2); margin-top: var(--s1); overflow: hidden; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* 连接页:状态放在上半屏的中间,做大;出口与配对两行和整宽主按钮贴底,主按钮紧挨页签栏上方,任何状态下位置不动 */
+.content.connect { display: flex; flex-direction: column; }
+.hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0; padding-bottom: var(--s5); text-align: center; }
+.hero .state { max-width: 100%; margin-top: var(--s2); font-size: var(--fs-hero); font-weight: 700; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hero .sub { width: 100%; max-width: 320px; height: calc(var(--fs-sm) * 1.5 * 2); margin-top: var(--s2); overflow: hidden; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .hero .sub.bad, .msg.bad, .val.bad, .tip.bad { color: var(--bad); }
 .hero .sub.warn, .msg.warn, .val.warn, .tip.warn { color: var(--warn); }
-.hero .btn { width: 100%; margin-top: var(--s5); }
+.connect > .btn { width: 100%; margin-top: var(--s5); }
 /* 主消息槽:固定预留两行,空着也占位 */
-.msg { min-height: calc(var(--fs-sm) * 1.5 * 2); margin: var(--s3) 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+.msg { min-height: calc(var(--fs-sm) * 1.5 * 2); margin: 0 0 var(--s3); color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
 /* 状态行:放在 .list 里;从左到右 20 的记号(只有记号,不带框)、标签、值 */
 .row { display: flex; align-items: center; gap: var(--s3); min-height: var(--row-h); padding: var(--s2) 0; }
 .row .label { width: var(--label-w); flex: none; color: var(--text-2); font-size: var(--fs-sm); }
@@ -168,39 +170,44 @@ figcaption b { color: #1a1a19; }
 .dialog h3 { margin: 0 0 var(--s2); font-size: var(--fs-lg); font-weight: 700; line-height: 1.3; }
 .dialog p { margin: 0; color: var(--text-2); font-size: var(--fs-base); line-height: 1.6; }
 
-/* ---------- 状态瓦片:与电脑版同一套记号与配色(底色讲好坏,记号讲在干嘛,边框流不流讲在不在等)。
-   静止时外圈与里层同色,看上去是一整块;只有在等的状态外圈才亮成流动的灯条 ---------- */
-.tile { position: relative; display: inline-grid; place-items: center; flex: none; background: var(--tone-bg); }
-.tile > i { display: grid; place-items: center; width: 100%; height: 100%; background: var(--tone-bg); }
-.tile svg { fill: none; overflow: visible; color: var(--tone); stroke: var(--tone); stroke-linecap: round; stroke-linejoin: round; }
-.tile.fill, .tile.fill > i { background: var(--tone); }
-.tile.fill svg { color: var(--bg); stroke: var(--bg); }
-.s56 { width: 56px; height: 56px; padding: 3px; border-radius: var(--r-hero); }
-.s56 > i { border-radius: 11px; }
-.s56 svg { width: 34px; height: 34px; stroke-width: 2; }
+/* ---------- 状态圆:记号与配色与电脑版同一套(底色讲好坏,记号讲在干嘛)。
+   在等的时候(正在连接、正在重连等)外圈一段灯条转圈;已连接时圆盘外一圈圈波纹慢慢向外扩散;其余状态静止 ---------- */
+.orb { position: relative; display: grid; place-items: center; width: 160px; height: 160px; flex: none; }
+.orb .disk { position: relative; display: grid; place-items: center; width: 120px; height: 120px; border-radius: 50%; background: var(--tone-bg); }
+.orb .disk svg { width: 56px; height: 56px; fill: none; overflow: visible; color: var(--tone); stroke: var(--tone); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.orb.fill .disk { background: var(--tone); }
+.orb.fill .disk svg { color: var(--bg); stroke: var(--bg); }
+/* 外圈:直径 148、线宽 3,只在等的时候画;系统「移除动画」时是一整圈静止的 tone 色 */
+.orb .ring, .orb .wave { position: absolute; border-radius: 50%; display: none; }
+.orb .ring { inset: 6px; -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px)); mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px)); }
+.orb.spec .ring { display: block; background: var(--tone); }
+/* 波纹:圆盘后面一片 tone 色的圆,从圆盘大小(直径 120)扩到直径 160,边扩边淡 */
+.orb .wave { inset: 20px; background: var(--tone); opacity: 0; }
 .tone-n { --tone: var(--n); --tone-bg: var(--n-bg); --tone-spec: var(--spec-n); }
 .tone-info { --tone: var(--info); --tone-bg: var(--info-bg); --tone-spec: var(--spec-info); }
 .tone-warn { --tone: var(--warn); --tone-bg: var(--warn-bg); --tone-spec: var(--spec-warn); }
 .tone-ok { --tone: var(--ok); --tone-bg: var(--ok-bg); --tone-spec: var(--spec-ok); }
 .tone-bad { --tone: var(--bad); --tone-bg: var(--bad-bg); --tone-spec: var(--spec-bad); }
-/* 系统「移除动画」打开时:流动的外圈退成静止的实色外圈 */
-.tile.spec { background: var(--tone); }
-.tile.fill .a-draw { stroke-dasharray: 26; stroke-dashoffset: 0; }
+.orb.fill .a-draw { stroke-dasharray: 26; stroke-dashoffset: 0; }
 @media (prefers-reduced-motion: no-preference) {
-  .tile.spec { background-image: linear-gradient(90deg, var(--tone-spec)); background-size: 200% 100%; animation: slide var(--flow) linear infinite; }
-  .tile.spec.rev { animation-direction: reverse; }
-  .tile.spec.fast { animation-duration: var(--flow-fast); }
-  .tile.fill .a-draw { animation: draw var(--dur-draw) var(--ease-out) 1 both; }
-  .tile.spec .a-b1, .tile.spec .a-b2, .tile.spec .a-b3 { transform-box: fill-box; transform-origin: bottom center; animation: build 2.4s ease-in-out infinite; }
-  .tile.spec .a-b2 { animation-delay: .25s; }
-  .tile.spec .a-b3 { animation-delay: .5s; }
-  .tile.spec .a-spin { transform-box: fill-box; transform-origin: center; animation: spin 3.2s cubic-bezier(.45, 0, .2, 1) infinite; }
-  .tile.spec .a-pulse { transform-box: fill-box; transform-origin: center; animation: pulse 2.4s ease-in-out infinite; }
-  .tile.tone-info .a-dot1 { animation: dots 1.6s ease-in-out infinite; }
-  .tile.tone-info .a-dot2 { animation: dots 1.6s ease-in-out .2s infinite; }
-  .tile.tone-info .a-dot3 { animation: dots 1.6s ease-in-out .4s infinite; }
+  /* 灯条:前 35% 透明,后 65% 依次是灯条四色,头部硬切,像一段带尾巴的光;底下一整圈 tone-bg 做轨道 */
+  .orb.spec .ring { background: conic-gradient(transparent 0turn .35turn, var(--tone-spec)), var(--tone-bg); animation: orbit var(--orbit) linear infinite; }
+  .orb.spec.rev .ring { animation-direction: reverse; }
+  .orb.spec.fast .ring { animation-duration: var(--orbit-fast); }
+  .orb.fill:not(.spec) .wave { display: block; animation: wave var(--wave) cubic-bezier(.2, 0, .4, 1) infinite; }
+  .orb.fill:not(.spec) .wave.w2 { animation-delay: calc(var(--wave) / 2); }
+  .orb.fill .a-draw { animation: draw var(--dur-draw) var(--ease-out) 1 both; }
+  .orb.spec .a-b1, .orb.spec .a-b2, .orb.spec .a-b3 { transform-box: fill-box; transform-origin: bottom center; animation: build 2.4s ease-in-out infinite; }
+  .orb.spec .a-b2 { animation-delay: .25s; }
+  .orb.spec .a-b3 { animation-delay: .5s; }
+  .orb.spec .a-spin { transform-box: fill-box; transform-origin: center; animation: spin 3.2s cubic-bezier(.45, 0, .2, 1) infinite; }
+  .orb.spec .a-pulse { transform-box: fill-box; transform-origin: center; animation: pulse 2.4s ease-in-out infinite; }
+  .orb.tone-info .a-dot1 { animation: dots 1.6s ease-in-out infinite; }
+  .orb.tone-info .a-dot2 { animation: dots 1.6s ease-in-out .2s infinite; }
+  .orb.tone-info .a-dot3 { animation: dots 1.6s ease-in-out .4s infinite; }
 }
-@keyframes slide { to { background-position: -200% 0; } }
+@keyframes orbit { to { transform: rotate(1turn); } }
+@keyframes wave { from { transform: scale(1); opacity: .35; } to { transform: scale(1.3333); opacity: 0; } }
 @keyframes draw { from { stroke-dashoffset: 26; } to { stroke-dashoffset: 0; } }
 @keyframes build { 0%, 15% { transform: scaleY(.25); } 55%, 75% { transform: scaleY(1); } 100% { transform: scaleY(.25); } }
 @keyframes spin { 0%, 15% { transform: rotate(0); } 60%, 100% { transform: rotate(-360deg); } }
@@ -236,19 +243,17 @@ figcaption b { color: #1a1a19; }
       <div class="phone">
         <div class="inset-top"></div>
         <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
-        <main class="content">
+        <main class="content connect">
           <div class="hero">
-            <div class="top">
-              <span class="tile s56 tone-n" role="img" aria-label="未连接"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></i></span>
-              <div><div class="state">未连接</div><div class="sub">连上后，所有应用都从澳洲出口上网</div></div>
-            </div>
-            <button class="btn primary" type="button">连接</button>
+            <span class="orb tone-n" role="img" aria-label="未连接"><span class="ring"></span><span class="wave"></span><span class="wave w2"></span><span class="disk"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></span></span>
+            <div class="state">未连接</div><div class="sub">连上后，所有应用都从澳洲出口上网</div>
           </div>
           <p class="msg"></p>
           <div class="list">
             <div class="row"><span class="mark tone-n"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></span><span class="label">出口</span><span class="val">待检测</span></div>
             <div class="row"><span class="mark tone-ok"><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
           </div>
+          <button class="btn primary" type="button">连接</button>
         </main>
         <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
         <div class="inset-bottom"></div>
@@ -260,91 +265,83 @@ figcaption b { color: #1a1a19; }
       <div class="phone">
         <div class="inset-top"></div>
         <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
-        <main class="content">
+        <main class="content connect">
           <div class="hero">
-            <div class="top">
-              <span class="tile s56 tone-info spec" role="img" aria-label="正在连接"><i><svg viewBox="0 0 24 24"><path d="M5.5 19h13" style="opacity:.45"/><path class="a-b1" d="M7.5 16.5v-3.5"/><path class="a-b2" d="M12 16.5v-7"/><path class="a-b3" d="M16.5 16.5v-10.5"/></svg></i></span>
-              <div><div class="state">正在连接</div><div class="sub">正在启动隧道…</div></div>
-            </div>
-            <button class="btn primary" type="button">断开</button>
+            <span class="orb tone-info spec" role="img" aria-label="正在连接"><span class="ring"></span><span class="wave"></span><span class="wave w2"></span><span class="disk"><svg viewBox="0 0 24 24"><path d="M5.5 19h13" style="opacity:.45"/><path class="a-b1" d="M7.5 16.5v-3.5"/><path class="a-b2" d="M12 16.5v-7"/><path class="a-b3" d="M16.5 16.5v-10.5"/></svg></span></span>
+            <div class="state">正在连接</div><div class="sub">正在启动隧道…</div>
           </div>
           <p class="msg"></p>
           <div class="list">
             <div class="row"><span class="mark tone-n"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></span><span class="label">出口</span><span class="val">待检测</span></div>
             <div class="row"><span class="mark tone-ok"><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
           </div>
+          <button class="btn primary" type="button">断开</button>
         </main>
         <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
         <div class="inset-bottom"></div>
       </div>
-      <figcaption><b>正在连接</b>。瓦片外圈亮成流动的蓝色灯条、三根柱子错开长:只在等的时候动。</figcaption>
+      <figcaption><b>正在连接</b>。外圈一段蓝色灯条转圈,三根柱子错开长:只在等的时候转。</figcaption>
     </figure>
 
     <figure>
       <div class="phone">
         <div class="inset-top"></div>
         <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
-        <main class="content">
+        <main class="content connect">
           <div class="hero">
-            <div class="top">
-              <span class="tile s56 tone-ok fill" role="img" aria-label="已连接"><i><svg viewBox="0 0 24 24"><path class="a-draw" d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span>
-              <div><div class="state">已连接</div><div class="sub">所有应用都从澳洲出口上网</div></div>
-            </div>
-            <button class="btn primary" type="button">断开</button>
+            <span class="orb tone-ok fill" role="img" aria-label="已连接"><span class="ring"></span><span class="wave"></span><span class="wave w2"></span><span class="disk"><svg viewBox="0 0 24 24"><path class="a-draw" d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></span></span>
+            <div class="state">已连接</div><div class="sub">所有应用都从澳洲出口上网</div>
           </div>
           <p class="msg"></p>
           <div class="list">
             <div class="row"><span class="mark tone-ok"><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></span><span class="label">出口</span><span class="val"><span class="mono">203.0.113.9</span> · 与澳洲节点一致</span></div>
             <div class="row"><span class="mark tone-ok"><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
           </div>
+          <button class="btn primary" type="button">断开</button>
         </main>
         <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
         <div class="inset-bottom"></div>
       </div>
-      <figcaption><b>已连接</b>。连上那一刻整块填绿、勾画一笔,之后不再动。出口一行报核验结果。</figcaption>
+      <figcaption><b>已连接</b>。连上那一刻圆盘填绿、勾画一笔;之后圆盘外一圈圈波纹慢慢往外扩散。出口一行报核验结果。</figcaption>
     </figure>
 
     <figure>
       <div class="phone">
         <div class="inset-top"></div>
         <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
-        <main class="content">
+        <main class="content connect">
           <div class="hero">
-            <div class="top">
-              <span class="tile s56 tone-ok fill" role="img" aria-label="已连接"><i><svg viewBox="0 0 24 24"><path class="a-draw" d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span>
-              <div><div class="state">已连接</div><div class="sub warn">出口无法核验（隧道内暂无回应）</div></div>
-            </div>
-            <button class="btn primary" type="button">断开</button>
+            <span class="orb tone-ok fill" role="img" aria-label="已连接"><span class="ring"></span><span class="wave"></span><span class="wave w2"></span><span class="disk"><svg viewBox="0 0 24 24"><path class="a-draw" d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></span></span>
+            <div class="state">已连接</div><div class="sub warn">出口无法核验（隧道内暂无回应）</div>
           </div>
           <p class="msg warn">连不到澳洲出口，现在可能上不了网。小主机换过地址的话，在小主机上重新导出配对文件再导入。</p>
           <div class="list">
             <div class="row"><span class="mark tone-warn"><svg viewBox="0 0 24 24"><g><path d="M9.4 9.3a2.7 2.7 0 1 1 3.9 2.3c-1 .5-1.3 1.1-1.3 2.1"/><path d="M12 17.4h.01" stroke-width="2.8"/></g></svg></span><span class="label">出口</span><span class="val warn">无法核验（隧道内暂无回应）</span></div>
             <div class="row"><span class="mark tone-ok"><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
           </div>
+          <button class="btn primary" type="button">断开</button>
         </main>
         <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
         <div class="inset-bottom"></div>
       </div>
-      <figcaption><b>已连接,但出口无法核验</b>。隧道还在,瓦片仍是绿的;副标题、出口一行和下面的提示转琥珀色,提示写清怎么办。</figcaption>
+      <figcaption><b>已连接,但出口无法核验</b>。隧道还在,圆仍是绿的;副标题、出口一行和下面的提示转琥珀色,提示写清怎么办。</figcaption>
     </figure>
 
     <figure>
       <div class="phone">
         <div class="inset-top"></div>
         <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
-        <main class="content">
+        <main class="content connect">
           <div class="hero">
-            <div class="top">
-              <span class="tile s56 tone-bad" role="img" aria-label="需要处理"><i><svg viewBox="0 0 24 24"><path d="M12 7v5.5"/><path d="M12 16.8h.01" stroke-width="2.8"/></svg></i></span>
-              <div><div class="state">需要处理</div><div class="sub bad">别的 VPN 应用占用了 VPN。再点「连接」并在系统弹窗里允许。</div></div>
-            </div>
-            <button class="btn primary" type="button">连接</button>
+            <span class="orb tone-bad" role="img" aria-label="需要处理"><span class="ring"></span><span class="wave"></span><span class="wave w2"></span><span class="disk"><svg viewBox="0 0 24 24"><path d="M12 7v5.5"/><path d="M12 16.8h.01" stroke-width="2.8"/></svg></span></span>
+            <div class="state">需要处理</div><div class="sub bad">别的 VPN 应用占用了 VPN。再点「连接」并在系统弹窗里允许。</div>
           </div>
           <p class="msg"></p>
           <div class="list">
             <div class="row"><span class="mark tone-n"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></span><span class="label">出口</span><span class="val">待检测</span></div>
             <div class="row"><span class="mark tone-ok"><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
           </div>
+          <button class="btn primary" type="button">连接</button>
         </main>
         <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
         <div class="inset-bottom"></div>
@@ -356,19 +353,17 @@ figcaption b { color: #1a1a19; }
       <div class="phone">
         <div class="inset-top"></div>
         <header class="appbar"><h1>连接</h1><span class="badge n">未配置</span></header>
-        <main class="content">
+        <main class="content connect">
           <div class="hero">
-            <div class="top">
-              <span class="tile s56 tone-n" role="img" aria-label="需要导入配对文件"><i><svg viewBox="0 0 24 24"><path d="M12 20v-3.5"/><path d="M9.5 9V5M14.5 9V5"/><path d="M17 9v3.5a5 5 0 0 1-10 0V9z"/></svg></i></span>
-              <div><div class="state">需要导入配对文件</div><div class="sub">在小主机上导出，用数据线拷到手机里</div></div>
-            </div>
-            <button class="btn primary" type="button">导入配对文件</button>
+            <span class="orb tone-n" role="img" aria-label="需要导入配对文件"><span class="ring"></span><span class="wave"></span><span class="wave w2"></span><span class="disk"><svg viewBox="0 0 24 24"><path d="M12 20v-3.5"/><path d="M9.5 9V5M14.5 9V5"/><path d="M17 9v3.5a5 5 0 0 1-10 0V9z"/></svg></span></span>
+            <div class="state">需要导入配对文件</div><div class="sub">在小主机上导出，用数据线拷到手机里</div>
           </div>
           <p class="msg"></p>
           <div class="list">
             <div class="row"><span class="mark tone-n"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></span><span class="label">出口</span><span class="val">待检测</span></div>
             <div class="row"><span class="mark tone-n"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></span><span class="label">配对</span><span class="val">还没导入</span></div>
           </div>
+          <button class="btn primary" type="button">导入配对文件</button>
         </main>
         <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
         <div class="inset-bottom"></div>
@@ -388,19 +383,17 @@ figcaption b { color: #1a1a19; }
       <div class="phone dark">
         <div class="inset-top"></div>
         <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
-        <main class="content">
+        <main class="content connect">
           <div class="hero">
-            <div class="top">
-              <span class="tile s56 tone-info spec" role="img" aria-label="正在连接"><i><svg viewBox="0 0 24 24"><path d="M5.5 19h13" style="opacity:.45"/><path class="a-b1" d="M7.5 16.5v-3.5"/><path class="a-b2" d="M12 16.5v-7"/><path class="a-b3" d="M16.5 16.5v-10.5"/></svg></i></span>
-              <div><div class="state">正在连接</div><div class="sub">正在启动隧道…</div></div>
-            </div>
-            <button class="btn primary" type="button">断开</button>
+            <span class="orb tone-info spec" role="img" aria-label="正在连接"><span class="ring"></span><span class="wave"></span><span class="wave w2"></span><span class="disk"><svg viewBox="0 0 24 24"><path d="M5.5 19h13" style="opacity:.45"/><path class="a-b1" d="M7.5 16.5v-3.5"/><path class="a-b2" d="M12 16.5v-7"/><path class="a-b3" d="M16.5 16.5v-10.5"/></svg></span></span>
+            <div class="state">正在连接</div><div class="sub">正在启动隧道…</div>
           </div>
           <p class="msg"></p>
           <div class="list">
             <div class="row"><span class="mark tone-n"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></span><span class="label">出口</span><span class="val">待检测</span></div>
             <div class="row"><span class="mark tone-ok"><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
           </div>
+          <button class="btn primary" type="button">断开</button>
         </main>
         <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
         <div class="inset-bottom"></div>
@@ -412,19 +405,17 @@ figcaption b { color: #1a1a19; }
       <div class="phone dark">
         <div class="inset-top"></div>
         <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
-        <main class="content">
+        <main class="content connect">
           <div class="hero">
-            <div class="top">
-              <span class="tile s56 tone-ok fill" role="img" aria-label="已连接"><i><svg viewBox="0 0 24 24"><path class="a-draw" d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span>
-              <div><div class="state">已连接</div><div class="sub">所有应用都从澳洲出口上网</div></div>
-            </div>
-            <button class="btn primary" type="button">断开</button>
+            <span class="orb tone-ok fill" role="img" aria-label="已连接"><span class="ring"></span><span class="wave"></span><span class="wave w2"></span><span class="disk"><svg viewBox="0 0 24 24"><path class="a-draw" d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></span></span>
+            <div class="state">已连接</div><div class="sub">所有应用都从澳洲出口上网</div>
           </div>
           <p class="msg"></p>
           <div class="list">
             <div class="row"><span class="mark tone-ok"><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></span><span class="label">出口</span><span class="val"><span class="mono">203.0.113.9</span> · 与澳洲节点一致</span></div>
             <div class="row"><span class="mark tone-ok"><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
           </div>
+          <button class="btn primary" type="button">断开</button>
         </main>
         <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
         <div class="inset-bottom"></div>
