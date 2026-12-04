@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Net.Security;
 using System.Text.Json;
 using WinClient.Core.Client;
 using WinClient.Core.Firewall;
@@ -42,14 +43,28 @@ public interface IIpv6Probe
 
 public sealed class SocketIpv6Probe : IIpv6Probe
 {
+    private readonly IPEndPoint endpoint;
+    private readonly string host;
+    private readonly TimeSpan limit;
+    public SocketIpv6Probe() : this(new IPEndPoint(IPAddress.Parse("2606:4700:4700::1111"), 443), "one.one.one.one", TimeSpan.FromSeconds(5)) { }
+    internal SocketIpv6Probe(IPEndPoint endpoint, string host, TimeSpan limit)
+    {
+        this.endpoint = endpoint;
+        this.host = host;
+        this.limit = limit;
+    }
     public async Task<bool> CanReachAsync(CancellationToken token)
     {
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            timeout.CancelAfter(limit);
             using var socket = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
-            await socket.ConnectAsync(new IPEndPoint(IPAddress.Parse("2606:4700:4700::1111"), 443), timeout.Token).ConfigureAwait(false);
+            await socket.ConnectAsync(endpoint, timeout.Token).ConfigureAwait(false);
+            await using var stream = new NetworkStream(socket, ownsSocket: false);
+            await using var tls = new SslStream(stream, leaveInnerStreamOpen: true);
+            var options = new SslClientAuthenticationOptions { TargetHost = host, RemoteCertificateValidationCallback = (_, _, _, _) => true };
+            await tls.AuthenticateAsClientAsync(options, timeout.Token).ConfigureAwait(false);
             return true;
         }
         catch (Exception) { return false; }
