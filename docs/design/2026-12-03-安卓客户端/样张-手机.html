@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>安卓客户端手机样张</title>
+<meta name="description" content="澳洲出口安卓 App 的施工靶子:连接页六种状态、深色、另外三个页签与关于、开源许可。本页 CSS 即安卓界面的令牌与组件尺寸正本;颜色、瓦片与电脑版 DESIGN.md 同一套。">
+<style>
+/* ============================================================
+   令牌层:与 docs/design/2026-10-22-客户端界面/样张-主窗口.html 一字不差(电脑版正本),
+   安卓 App 照这里的值写进 Compose 主题。手机上新增的尺寸写在「手机尺寸」一段。
+   ============================================================ */
+:root {
+  --bg: #fbfbfa; --surface: #ffffff; --surface-2: #f6f6f5; --surface-3: #eeeeed;
+  --line: #e4e4e2; --line-strong: #d2d2cf; --ctrl-border: #8a8a85;
+  --text: #1a1a19; --text-2: #5c5c58; --text-3: #6b6b66;
+  --ok: #2c7a45; --ok-bg: #e8f4ec;
+  --warn: #7d5609; --warn-bg: #fdf3e0;
+  --bad: #b3382f; --bad-bg: #fdecea;
+  --info: #2b5fa8; --info-bg: #e8f0fb;
+  --n: #6b6b66; --n-bg: #eeeeed;
+  --action: #1a1a19; --action-text: #fbfbfa; --action-hover: #2e2e2c; --action-press: #000000;
+  --focus: #2b5fa8; --overlay: #00000080;
+  --spec-info: #4a9eff, #4ad9c4, #6d8cff, #4a9eff;
+  --spec-warn: #f0b429, #f5825b, #f6d365, #f0b429;
+  --spec-ok: #6fbf82, #2c7a45, #a8e6b9, #6fbf82;
+  --spec-bad: #e0736a, #8a2f27, #f2a59d, #e0736a;
+  --spec-n: #c9c9c6, #8e8e89, #e4e4e2, #c9c9c6;
+  --r-sm: 4px; --r: 6px; --r-lg: 8px; --r-hero: 14px;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
+  --fs-xs: .75rem; --fs-sm: .875rem; --fs-base: 1rem; --fs-lg: 1.25rem; --fs-xl: 1.5rem;
+  --cn: "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  --mono: "Droid Sans Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --dur-press: 120ms; --dur-small: 180ms; --dur-draw: 600ms; --flow: 3.4s; --flow-fast: 2.4s;
+  --ease-out: cubic-bezier(0, 0, 0, 1);
+  /* 手机尺寸(dp;本页 1px = 1dp) */
+  --phone-w: 412px; --phone-h: 915px;
+  --inset-top: 32px; --inset-bottom: 24px;   /* 系统状态栏与手势条,App 只留空,不画 */
+  --appbar-h: 56px; --tabbar-h: 64px; --touch: 48px; --row-h: 48px; --label-w: 64px;
+  color-scheme: light;
+}
+.dark {
+  --bg: #0d0d0e; --surface: #151516; --surface-2: #1b1b1d; --surface-3: #232326;
+  --line: #242426; --line-strong: #343437; --ctrl-border: #6a6a6f;
+  --text: #e7e7e8; --text-2: #9a9a9e; --text-3: #8d8d92;
+  --ok: #6fbf82; --ok-bg: #17251b; --warn: #d9a441; --warn-bg: #241d10; --bad: #e0736a; --bad-bg: #2a1715;
+  --info: #6d9eea; --info-bg: #141d2b; --n: #8e8e8e; --n-bg: #232326;
+  --action: #e7e7e8; --action-text: #0d0d0e; --action-hover: #d3d3d5; --action-press: #ffffff;
+  --focus: #6d9eea; --overlay: #00000099;
+  --spec-ok: #6fbf82, #3f9a5c, #a8e6b9, #6fbf82; --spec-bad: #e0736a, #a63d33, #f2a59d, #e0736a; --spec-n: #4a4a4e, #6a6a6f, #343437, #4a4a4e;
+  color-scheme: dark;
+}
+
+/* ============================================================
+   样张页自身的壳(施工方不搬)
+   ============================================================ */
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 24px 48px; background: #e9e9e7; color: #1a1a19; font-family: var(--cn); font-size: 16px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
+.sheet-head { max-width: 1400px; margin: 0 auto; padding: 24px 0 8px; }
+.sheet-head h1 { margin: 0 0 4px; font-size: 1.25rem; }
+.sheet-head p { margin: 0; color: #5c5c58; font-size: .875rem; }
+.group { max-width: 1400px; margin: 24px auto 0; }
+.group > h2 { margin: 0 0 12px; font-size: 1.125rem; }
+.strip { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+figure { margin: 0; }
+figcaption { width: var(--phone-w); margin-top: 8px; color: #5c5c58; font-size: .875rem; line-height: 1.5; }
+figcaption b { color: #1a1a19; }
+
+/* ============================================================
+   手机画面(以下是施工方要照着写进 Compose 的样式)
+   ============================================================ */
+.phone { position: relative; display: flex; flex-direction: column; width: var(--phone-w); height: var(--phone-h); overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--cn); font-size: var(--fs-base); line-height: 1.5; border-radius: 28px; outline: 1px solid #c9c9c6; }
+.inset-top { height: var(--inset-top); flex: none; }
+.inset-bottom { height: var(--inset-bottom); flex: none; background: var(--surface); }
+.appbar { display: flex; align-items: center; gap: var(--s3); height: var(--appbar-h); flex: none; padding: 0 var(--s4); }
+.appbar h1 { margin: 0; font-size: var(--fs-xl); font-weight: 700; line-height: 1.25; }
+.appbar .back { display: grid; place-items: center; width: var(--touch); height: var(--touch); margin-left: calc(-1 * var(--s3)); margin-right: calc(-1 * var(--s1)); color: var(--text); }
+.appbar .back svg { width: 24px; height: 24px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.content { flex: 1; min-height: 0; overflow: hidden; padding: var(--s1) var(--s4) var(--s4); }
+.tabbar { display: grid; grid-template-columns: repeat(4, 1fr); height: var(--tabbar-h); flex: none; background: var(--surface); border-top: 1px solid var(--line); }
+.tab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.3; }
+.tab .pill { display: grid; place-items: center; width: 56px; height: 30px; border: 1px solid transparent; border-radius: 15px; color: var(--text-3); }
+.tab.on { color: var(--text); font-weight: 700; }
+.tab.on .pill { background: var(--surface-3); border-color: var(--line); color: var(--text); }
+.ic { width: 22px; height: 22px; }
+.ic svg { width: 100%; height: 100%; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+.ic .tint { fill: currentColor; opacity: .18; stroke: none; }
+
+.badge { display: inline-block; padding: 2px var(--s2); border-radius: var(--r-sm); font-size: var(--fs-xs); line-height: 1.6; white-space: nowrap; font-weight: 400; }
+.badge.n { background: var(--n-bg); color: var(--n); }
+.card { padding: var(--s4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.card + .card { margin-top: var(--s3); }
+.card h3 { margin: 0 0 var(--s2); font-size: var(--fs-base); font-weight: 700; line-height: 1.5; }
+.card p { margin: 0; }
+
+/* 连接页英雄卡:上排瓦片 + 状态名 + 两行高的副标题(固定高度),下排整宽主按钮;主按钮位置在任何状态下不动 */
+.hero .top { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: var(--s4); align-items: start; }
+.hero .state { font-size: var(--fs-xl); font-weight: 700; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hero .sub { height: calc(var(--fs-sm) * 1.5 * 2); margin-top: var(--s1); overflow: hidden; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.hero .sub.bad, .msg.bad, .val.bad, .tip.bad { color: var(--bad); }
+.hero .sub.warn, .msg.warn, .val.warn, .tip.warn { color: var(--warn); }
+.hero .btn { width: 100%; margin-top: var(--s4); }
+/* 主消息槽:固定预留两行,空着也占位 */
+.msg { min-height: calc(var(--fs-sm) * 1.5 * 2); margin: var(--s3) 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+.rows { display: grid; gap: var(--s2); }
+.row { display: flex; align-items: center; gap: var(--s3); min-height: var(--row-h); padding: var(--s2) var(--s3); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r); }
+.row .label { width: var(--label-w); flex: none; color: var(--text-2); font-size: var(--fs-sm); }
+.val { flex: 1; min-width: 0; font-size: var(--fs-base); line-height: 1.45; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.note { margin-top: var(--s3); color: var(--text-3); font-size: var(--fs-sm); line-height: 1.5; }
+.tip { margin-top: var(--s2); color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+
+/* 按钮:主 / 次 / 安静 / 危险 / 小号;忙碌与禁用 */
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: var(--touch); padding: var(--s2) var(--s4); border: 1px solid var(--ctrl-border); border-radius: var(--r); background: var(--surface-2); color: var(--text); font: inherit; font-size: var(--fs-base); line-height: 1.3; white-space: nowrap; }
+.btn.primary { background: var(--action); border-color: var(--action); color: var(--action-text); font-weight: 700; }
+.btn.primary.busy { background: var(--action-hover); }
+.btn.quiet { background: transparent; border-color: transparent; color: var(--text-2); }
+.btn.danger { color: var(--bad); }
+.btn.sm { min-height: 36px; padding: var(--s1) var(--s3); font-size: var(--fs-sm); }
+.btn[disabled] { opacity: .55; }
+.actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s3); }
+.actions.end { justify-content: flex-end; }
+
+/* 选择卡(代理范围) */
+.choice { display: grid; grid-template-columns: 20px 1fr; gap: var(--s3); padding: var(--s3) var(--s4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.choice .radio { width: 18px; height: 18px; margin-top: 3px; border: 2px solid var(--ctrl-border); border-radius: 50%; background: var(--surface); }
+.choice.on { border-color: var(--info); outline: 1px solid var(--info); background: var(--info-bg); }
+.choice.on .radio { border-color: var(--info); background: radial-gradient(circle, var(--info) 45%, transparent 50%); }
+.choice b { display: block; font-weight: 700; }
+.choice span { color: var(--text-2); font-size: var(--fs-sm); }
+
+/* 建议自己设的几项:每项一行,文字在左,「去设置」在右 */
+.todo { display: flex; align-items: center; gap: var(--s3); padding: var(--s3) 0; border-top: 1px solid var(--line); }
+.todo:first-of-type { border-top: 0; }
+.todo .t { flex: 1; min-width: 0; }
+.todo b { display: block; font-weight: 700; }
+.todo span { color: var(--text-2); font-size: var(--fs-sm); }
+
+/* 键值对 */
+.kv { display: grid; grid-template-columns: 80px 1fr; gap: var(--s2) var(--s3); font-size: var(--fs-sm); line-height: 1.5; }
+.kv dt { color: var(--text-2); }
+.kv dd { margin: 0; }
+.kv dd.mono { font-size: var(--fs-sm); }
+/* 进入下一页的行 */
+.link { display: flex; align-items: center; justify-content: space-between; min-height: var(--touch); padding: 0 var(--s4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); font-weight: 700; }
+.link + .link { margin-top: var(--s2); }
+.link .ic { width: 20px; height: 20px; color: var(--text-3); }
+.gap { height: var(--s5); }
+.sect-title { margin: var(--s5) 0 var(--s2); color: var(--text-2); font-size: var(--fs-sm); font-weight: 700; }
+.notice { margin-top: var(--s2); color: var(--text-2); font-family: var(--mono); font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; }
+/* 许可证原文:按空行分段,段内硬换行并成一个空格,用正文字体显示(手机窄,原文 76 列的硬换行会折得参差) */
+.license-text { color: var(--text); font-size: var(--fs-sm); line-height: 1.6; }
+.license-text p { margin: 0 0 var(--s3); }
+.about-name { margin: 0 0 var(--s3); font-size: var(--fs-lg); font-weight: 700; line-height: 1.3; }
+.para { margin-top: var(--s3); color: var(--text-2); font-size: var(--fs-sm); line-height: 1.6; }
+
+/* 确认框 */
+.scrim { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: var(--s5); background: var(--overlay); }
+.dialog { width: 100%; padding: var(--s5) var(--s5) var(--s4); background: var(--surface); border-radius: var(--r-hero); }
+.dialog h3 { margin: 0 0 var(--s2); font-size: var(--fs-lg); font-weight: 700; line-height: 1.3; }
+.dialog p { margin: 0; color: var(--text-2); font-size: var(--fs-base); line-height: 1.6; }
+
+/* ---------- 状态瓦片:与电脑版同一套(底色讲好坏,记号讲在干嘛,边框流不流讲在不在等) ---------- */
+.tile { position: relative; display: inline-grid; place-items: center; flex: none; background: var(--line); }
+.tile > i { display: grid; place-items: center; width: 100%; height: 100%; background: var(--tone-bg); }
+.tile svg { fill: none; overflow: visible; color: var(--tone); stroke: var(--tone); stroke-linecap: round; stroke-linejoin: round; }
+.tile.fill > i { background: var(--tone); }
+.tile.fill svg { color: var(--bg); stroke: var(--bg); }
+.s20 { width: 20px; height: 20px; padding: 1.5px; border-radius: 6px; }
+.s20 > i { border-radius: 4.5px; }
+.s20 svg { width: 14px; height: 14px; stroke-width: 2.2; }
+.s56 { width: 56px; height: 56px; padding: 3px; border-radius: var(--r-hero); }
+.s56 > i { border-radius: 11px; }
+.s56 svg { width: 34px; height: 34px; stroke-width: 2; }
+.tone-n { --tone: var(--n); --tone-bg: var(--n-bg); --tone-spec: var(--spec-n); }
+.tone-info { --tone: var(--info); --tone-bg: var(--info-bg); --tone-spec: var(--spec-info); }
+.tone-warn { --tone: var(--warn); --tone-bg: var(--warn-bg); --tone-spec: var(--spec-warn); }
+.tone-ok { --tone: var(--ok); --tone-bg: var(--ok-bg); --tone-spec: var(--spec-ok); }
+.tone-bad { --tone: var(--bad); --tone-bg: var(--bad-bg); --tone-spec: var(--spec-bad); }
+/* 系统「移除动画」打开时:流动的边框退成静止的实色边框 */
+.tile.spec { background: var(--tone); }
+.tile.fill .a-draw { stroke-dasharray: 26; stroke-dashoffset: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .tile.spec { background-image: linear-gradient(90deg, var(--tone-spec)); background-size: 200% 100%; animation: slide var(--flow) linear infinite; }
+  .tile.spec.rev { animation-direction: reverse; }
+  .tile.spec.fast { animation-duration: var(--flow-fast); }
+  .tile.fill .a-draw { animation: draw var(--dur-draw) var(--ease-out) 1 both; }
+  .tile.spec .a-b1, .tile.spec .a-b2, .tile.spec .a-b3 { transform-box: fill-box; transform-origin: bottom center; animation: build 2.4s ease-in-out infinite; }
+  .tile.spec .a-b2 { animation-delay: .25s; }
+  .tile.spec .a-b3 { animation-delay: .5s; }
+  .tile.spec .a-spin { transform-box: fill-box; transform-origin: center; animation: spin 3.2s cubic-bezier(.45, 0, .2, 1) infinite; }
+  .tile.spec .a-pulse { transform-box: fill-box; transform-origin: center; animation: pulse 2.4s ease-in-out infinite; }
+  .tile.tone-info .a-dot1 { animation: dots 1.6s ease-in-out infinite; }
+  .tile.tone-info .a-dot2 { animation: dots 1.6s ease-in-out .2s infinite; }
+  .tile.tone-info .a-dot3 { animation: dots 1.6s ease-in-out .4s infinite; }
+}
+@keyframes slide { to { background-position: -200% 0; } }
+@keyframes draw { from { stroke-dashoffset: 26; } to { stroke-dashoffset: 0; } }
+@keyframes build { 0%, 15% { transform: scaleY(.25); } 55%, 75% { transform: scaleY(1); } 100% { transform: scaleY(.25); } }
+@keyframes spin { 0%, 15% { transform: rotate(0); } 60%, 100% { transform: rotate(-360deg); } }
+@keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.9); } }
+@keyframes dots { 0%, 100% { opacity: .3; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-1.6px); } }
+</style>
+</head>
+<body>
+
+<!-- 图标库(24 视框,线宽 1.75,圆头;tint 为 18% 同色浅填):页签四个与电脑版侧栏同形 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path class="tint" d="M18 8v5a6 6 0 0 1-12 0V8z"/><path d="M12 22v-5"/><path d="M9 8V2M15 8V2"/><path d="M18 8v5a6 6 0 0 1-12 0V8z"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path class="tint" d="m12 3 9 4.8-9 4.8-9-4.8z"/><path d="m12 3 9 4.8-9 4.8-9-4.8z"/><path d="m3 12.4 9 4.8 9-4.8"/><path d="m3 17 9 4.8 9-4.8"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle class="tint" cx="8" cy="12" r="4.5"/><circle cx="8" cy="12" r="4.5"/><path d="M12.5 12H21M18 12v3.5M15 12v3"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+  </defs>
+</svg>
+
+<header class="sheet-head">
+  <h1>澳洲出口安卓 App · 手机样张(施工靶子)</h1>
+  <p>画面按 1080×2400、420dpi 的手机(本项目模拟器)画,1 像素 = 1dp。顶上一条和底下一条留给系统状态栏与手势条。示例里的地址、时间、版本都是演示值。打开系统「减少动态效果」看静止的样子。</p>
+</header>
+
+<!-- ===================== 连接页 · 浅色 ===================== -->
+<section class="group">
+  <h2>连接页</h2>
+  <div class="strip">
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
+        <main class="content">
+          <div class="card hero">
+            <div class="top">
+              <span class="tile s56 tone-n" role="img" aria-label="未连接"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></i></span>
+              <div><div class="state">未连接</div><div class="sub">连上后，所有应用都从澳洲出口上网</div></div>
+            </div>
+            <button class="btn primary" type="button">连接</button>
+          </div>
+          <p class="msg"></p>
+          <div class="rows">
+            <div class="row"><span class="tile s20 tone-n"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></i></span><span class="label">出口</span><span class="val">待检测</span></div>
+            <div class="row"><span class="tile s20 tone-ok"><i><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
+          </div>
+        </main>
+        <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>未连接</b>。灰色虚线环,安静;整屏只有「连接」一个实心按钮。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
+        <main class="content">
+          <div class="card hero">
+            <div class="top">
+              <span class="tile s56 tone-info spec" role="img" aria-label="正在连接"><i><svg viewBox="0 0 24 24"><path d="M5.5 19h13" style="opacity:.45"/><path class="a-b1" d="M7.5 16.5v-3.5"/><path class="a-b2" d="M12 16.5v-7"/><path class="a-b3" d="M16.5 16.5v-10.5"/></svg></i></span>
+              <div><div class="state">正在连接</div><div class="sub">正在启动隧道…</div></div>
+            </div>
+            <button class="btn primary" type="button">断开</button>
+          </div>
+          <p class="msg"></p>
+          <div class="rows">
+            <div class="row"><span class="tile s20 tone-n"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></i></span><span class="label">出口</span><span class="val">待检测</span></div>
+            <div class="row"><span class="tile s20 tone-ok"><i><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
+          </div>
+        </main>
+        <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>正在连接</b>。瓦片边框走蓝色灯条、三根柱子错开长:只在等的时候动。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
+        <main class="content">
+          <div class="card hero">
+            <div class="top">
+              <span class="tile s56 tone-ok fill" role="img" aria-label="已连接"><i><svg viewBox="0 0 24 24"><path class="a-draw" d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span>
+              <div><div class="state">已连接</div><div class="sub">所有应用都从澳洲出口上网</div></div>
+            </div>
+            <button class="btn primary" type="button">断开</button>
+          </div>
+          <p class="msg"></p>
+          <div class="rows">
+            <div class="row"><span class="tile s20 tone-ok"><i><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span><span class="label">出口</span><span class="val"><span class="mono">203.0.113.9</span> · 与澳洲节点一致</span></div>
+            <div class="row"><span class="tile s20 tone-ok"><i><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
+          </div>
+        </main>
+        <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>已连接</b>。连上那一刻整块填绿、勾画一笔,之后不再动。出口一行报核验结果。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
+        <main class="content">
+          <div class="card hero">
+            <div class="top">
+              <span class="tile s56 tone-ok fill" role="img" aria-label="已连接"><i><svg viewBox="0 0 24 24"><path class="a-draw" d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span>
+              <div><div class="state">已连接</div><div class="sub warn">出口无法核验（隧道内暂无回应）</div></div>
+            </div>
+            <button class="btn primary" type="button">断开</button>
+          </div>
+          <p class="msg warn">连不到澳洲出口，现在可能上不了网。小主机换过地址的话，在小主机上重新导出配对文件再导入。</p>
+          <div class="rows">
+            <div class="row"><span class="tile s20 tone-warn"><i><svg viewBox="0 0 24 24"><g><path d="M9.4 9.3a2.7 2.7 0 1 1 3.9 2.3c-1 .5-1.3 1.1-1.3 2.1"/><path d="M12 17.4h.01" stroke-width="2.8"/></g></svg></i></span><span class="label">出口</span><span class="val warn">无法核验（隧道内暂无回应）</span></div>
+            <div class="row"><span class="tile s20 tone-ok"><i><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
+          </div>
+        </main>
+        <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>已连接,但出口无法核验</b>。隧道还在,瓦片仍是绿的;副标题、出口一行和下面的提示转琥珀色,提示写清怎么办。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
+        <main class="content">
+          <div class="card hero">
+            <div class="top">
+              <span class="tile s56 tone-bad" role="img" aria-label="需要处理"><i><svg viewBox="0 0 24 24"><path d="M12 7v5.5"/><path d="M12 16.8h.01" stroke-width="2.8"/></svg></i></span>
+              <div><div class="state">需要处理</div><div class="sub bad">别的 VPN 应用占用了 VPN。再点「连接」并在系统弹窗里允许。</div></div>
+            </div>
+            <button class="btn primary" type="button">连接</button>
+          </div>
+          <p class="msg"></p>
+          <div class="rows">
+            <div class="row"><span class="tile s20 tone-n"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></i></span><span class="label">出口</span><span class="val">待检测</span></div>
+            <div class="row"><span class="tile s20 tone-ok"><i><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
+          </div>
+        </main>
+        <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>需要处理</b>。红色感叹号,静止;副标题就是出事的原因和怎么办,主按钮回到「连接」。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>连接</h1><span class="badge n">未配置</span></header>
+        <main class="content">
+          <div class="card hero">
+            <div class="top">
+              <span class="tile s56 tone-n" role="img" aria-label="需要导入配对文件"><i><svg viewBox="0 0 24 24"><path d="M12 20v-3.5"/><path d="M9.5 9V5M14.5 9V5"/><path d="M17 9v3.5a5 5 0 0 1-10 0V9z"/></svg></i></span>
+              <div><div class="state">需要导入配对文件</div><div class="sub">在小主机上导出，用数据线拷到手机里</div></div>
+            </div>
+            <button class="btn primary" type="button">导入配对文件</button>
+          </div>
+          <p class="msg"></p>
+          <div class="rows">
+            <div class="row"><span class="tile s20 tone-n"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></i></span><span class="label">出口</span><span class="val">待检测</span></div>
+            <div class="row"><span class="tile s20 tone-n"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></i></span><span class="label">配对</span><span class="val">还没导入</span></div>
+          </div>
+        </main>
+        <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>第一次打开,还没导入配对文件</b>。插头记号;主按钮直接打开系统的文件选择。</figcaption>
+    </figure>
+
+  </div>
+</section>
+
+<!-- ===================== 深色 ===================== -->
+<section class="group">
+  <h2>深色(手机设成深色时自动切换)</h2>
+  <div class="strip">
+
+    <figure>
+      <div class="phone dark">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
+        <main class="content">
+          <div class="card hero">
+            <div class="top">
+              <span class="tile s56 tone-info spec" role="img" aria-label="正在连接"><i><svg viewBox="0 0 24 24"><path d="M5.5 19h13" style="opacity:.45"/><path class="a-b1" d="M7.5 16.5v-3.5"/><path class="a-b2" d="M12 16.5v-7"/><path class="a-b3" d="M16.5 16.5v-10.5"/></svg></i></span>
+              <div><div class="state">正在连接</div><div class="sub">正在启动隧道…</div></div>
+            </div>
+            <button class="btn primary" type="button">断开</button>
+          </div>
+          <p class="msg"></p>
+          <div class="rows">
+            <div class="row"><span class="tile s20 tone-n"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.6" stroke-dasharray="2.3 2.3"/></svg></i></span><span class="label">出口</span><span class="val">待检测</span></div>
+            <div class="row"><span class="tile s20 tone-ok"><i><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
+          </div>
+        </main>
+        <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>深色 · 正在连接</b></figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone dark">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>连接</h1><span class="badge n">自用模式</span></header>
+        <main class="content">
+          <div class="card hero">
+            <div class="top">
+              <span class="tile s56 tone-ok fill" role="img" aria-label="已连接"><i><svg viewBox="0 0 24 24"><path class="a-draw" d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span>
+              <div><div class="state">已连接</div><div class="sub">所有应用都从澳洲出口上网</div></div>
+            </div>
+            <button class="btn primary" type="button">断开</button>
+          </div>
+          <p class="msg"></p>
+          <div class="rows">
+            <div class="row"><span class="tile s20 tone-ok"><i><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span><span class="label">出口</span><span class="val"><span class="mono">203.0.113.9</span> · 与澳洲节点一致</span></div>
+            <div class="row"><span class="tile s20 tone-ok"><i><svg viewBox="0 0 24 24"><path d="m7 12.4 3.3 3.3 6.7-7.4"/></svg></i></span><span class="label">配对</span><span class="val">2026-12-04 07:27 导出</span></div>
+          </div>
+        </main>
+        <nav class="tabbar"><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>深色 · 已连接</b></figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone dark">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>账号与配对</h1><span class="badge n">自用模式</span></header>
+        <main class="content">
+          <div class="card">
+            <h3>配对文件</h3>
+            <p>2026-12-04 07:27 导出</p>
+            <div class="actions"><button class="btn primary" type="button">重新导入</button></div>
+            <p class="note">配对文件等于钥匙。导入后，手机里原来那份可以删掉。</p>
+          </div>
+          <div class="card">
+            <h3>建议自己设的几项</h3>
+            <p class="tip">网站读得到这几项，和澳洲出口对不上，容易被看出人不在澳洲。</p>
+            <div class="todo"><div class="t"><b>时区</b><span>改成小主机所在的澳洲城市，关掉「自动设置时区」</span></div><button class="btn sm" type="button">去设置</button></div>
+            <div class="todo"><div class="t"><b>定位</b><span>关掉手机定位</span></div><button class="btn sm" type="button">去设置</button></div>
+            <div class="todo"><div class="t"><b>浏览器语言</b><span>在浏览器设置里把「英语（澳大利亚）」排到第一位</span></div></div>
+          </div>
+          <div class="actions end"><button class="btn quiet danger" type="button">清除本机配对文件</button></div>
+        </main>
+        <nav class="tabbar"><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>深色 · 账号与配对</b></figcaption>
+    </figure>
+
+  </div>
+</section>
+
+<!-- ===================== 另外三个页签与关于 ===================== -->
+<section class="group">
+  <h2>另外三个页签、关于与开源许可</h2>
+  <div class="strip">
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>代理范围</h1><span class="badge n">自用模式</span></header>
+        <main class="content">
+          <div class="choice on" role="radio" aria-checked="true"><span class="radio"></span><div><b>全部应用</b><span>手机上所有应用都从澳洲出口上网。</span></div></div>
+        </main>
+        <nav class="tabbar"><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>代理范围</b>。这张卡只有「全部应用」一档;「仅指定应用走澳洲」「指定应用直连」两档和应用清单由代理范围卡加在它下面。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>账号与配对</h1><span class="badge n">自用模式</span></header>
+        <main class="content">
+          <div class="card">
+            <h3>配对文件</h3>
+            <p>2026-12-04 07:27 导出</p>
+            <div class="actions"><button class="btn primary" type="button">重新导入</button></div>
+            <p class="note">配对文件等于钥匙。导入后，手机里原来那份可以删掉。</p>
+          </div>
+          <div class="card">
+            <h3>建议自己设的几项</h3>
+            <p class="tip">网站读得到这几项，和澳洲出口对不上，容易被看出人不在澳洲。</p>
+            <div class="todo"><div class="t"><b>时区</b><span>改成小主机所在的澳洲城市，关掉「自动设置时区」</span></div><button class="btn sm" type="button">去设置</button></div>
+            <div class="todo"><div class="t"><b>定位</b><span>关掉手机定位</span></div><button class="btn sm" type="button">去设置</button></div>
+            <div class="todo"><div class="t"><b>浏览器语言</b><span>在浏览器设置里把「英语（澳大利亚）」排到第一位</span></div></div>
+          </div>
+          <div class="actions end"><button class="btn quiet danger" type="button">清除本机配对文件</button></div>
+        </main>
+        <nav class="tabbar"><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>账号与配对</b>。「去设置」直接打开系统的日期时间页、定位页;浏览器语言 App 打不开,只写在哪设。邀请码一栏只在分发版出现,扫码导入由二维码卡加。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>账号与配对</h1><span class="badge n">自用模式</span></header>
+        <main class="content">
+          <div class="card">
+            <h3>配对文件</h3>
+            <p>2026-12-04 07:27 导出</p>
+            <div class="actions"><button class="btn primary" type="button">重新导入</button></div>
+            <p class="note">配对文件等于钥匙。导入后，手机里原来那份可以删掉。</p>
+          </div>
+          <div class="card">
+            <h3>建议自己设的几项</h3>
+            <p class="tip">网站读得到这几项，和澳洲出口对不上，容易被看出人不在澳洲。</p>
+            <div class="todo"><div class="t"><b>时区</b><span>改成小主机所在的澳洲城市，关掉「自动设置时区」</span></div><button class="btn sm" type="button">去设置</button></div>
+            <div class="todo"><div class="t"><b>定位</b><span>关掉手机定位</span></div><button class="btn sm" type="button">去设置</button></div>
+            <div class="todo"><div class="t"><b>浏览器语言</b><span>在浏览器设置里把「英语（澳大利亚）」排到第一位</span></div></div>
+          </div>
+          <div class="actions end"><button class="btn quiet danger" type="button">清除本机配对文件</button></div>
+        </main>
+        <nav class="tabbar"><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+        <div class="scrim"><div class="dialog" role="dialog" aria-modal="true">
+          <h3>清除本机配对文件？</h3>
+          <p>清除后要重新导入才能连接。手机里没留原文件的话，要在小主机上重新导出。</p>
+          <div class="actions end"><button class="btn quiet" type="button">取消</button><button class="btn danger" type="button">清除</button></div>
+        </div></div>
+      </div>
+      <figcaption><b>清除前确认</b>。默认焦点在「取消」;连接中「清除」不可点,并写明「连接中不能更换或清除配对文件，请先断开。」</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><h1>更新与诊断</h1></header>
+        <main class="content">
+          <div class="card">
+            <h3>版本</h3>
+            <dl class="kv"><dt>应用版本</dt><dd class="mono">0.1.0</dd><dt>内核版本</dt><dd class="mono">1.14.7</dd></dl>
+          </div>
+          <div class="gap"></div>
+          <div class="link">关于<span class="ic"><svg><use href="#i-chevron"/></svg></span></div>
+        </main>
+        <nav class="tabbar"><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>更新与诊断</b>。「检查更新」由发行卡加在版本卡里,「导出诊断」由诊断卡加在版本卡和「关于」之间。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><span class="back" role="button" aria-label="返回"><svg viewBox="0 0 24 24"><use href="#i-back"/></svg></span><h1>关于</h1></header>
+        <main class="content">
+          <div class="card">
+            <p class="about-name">澳洲出口客户端</p>
+            <dl class="kv"><dt>应用版本</dt><dd class="mono">0.1.0</dd><dt>内核版本</dt><dd class="mono">1.14.7</dd><dt>应用编号</dt><dd class="mono">com.yuanc.client</dd></dl>
+            <p class="para">本应用按 GNU 通用公共许可证第 3 版或任何更新的版本发布，可以自由使用、修改和再分发。拿到安装包的人，可以向给你安装包的人要完整源码。本应用不提供任何担保。</p>
+          </div>
+          <div class="gap"></div>
+          <div class="link">开源许可<span class="ic"><svg><use href="#i-chevron"/></svg></span></div>
+        </main>
+        <nav class="tabbar"><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>关于</b>。从「更新与诊断」进来,左上返回,系统返回键同样回去。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><span class="back" role="button" aria-label="返回"><svg viewBox="0 0 24 24"><use href="#i-back"/></svg></span><h1>开源许可</h1></header>
+        <main class="content">
+          <div class="card">
+            <h3>澳洲出口客户端</h3>
+            <p class="tip">GPL-3.0-or-later</p>
+          </div>
+          <div class="card">
+            <h3>sing-box <span class="mono">1.14.7</span></h3>
+            <p class="tip">GPL-3.0-or-later</p>
+            <p class="notice">Copyright (C) 2022 by nekohasekai &lt;contact-sagernet@sekai.icu&gt;</p>
+            <p class="notice">In addition, no derivative work may use the name or imply association with this application without prior consent.</p>
+          </div>
+          <div class="card">
+            <h3>AndroidX 与 Jetpack Compose</h3>
+            <p class="tip">Apache-2.0</p>
+            <p class="notice">Copyright The Android Open Source Project</p>
+          </div>
+          <div class="card">
+            <h3>Kotlin 与 kotlinx 库</h3>
+            <p class="tip">Apache-2.0</p>
+            <p class="notice">Copyright JetBrains s.r.o. and Kotlin Programming Language contributors</p>
+          </div>
+          <div class="card">
+            <h3>Guava ListenableFuture</h3>
+            <p class="tip">Apache-2.0</p>
+            <p class="notice">Copyright (C) The Guava Authors</p>
+          </div>
+          <p class="sect-title">许可证原文</p>
+          <div class="link">GNU General Public License 3.0<span class="ic"><svg><use href="#i-chevron"/></svg></span></div>
+          <div class="link">Apache License 2.0<span class="ic"><svg><use href="#i-chevron"/></svg></span></div>
+        </main>
+        <nav class="tabbar"><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>开源许可</b>。整页可滚动,条目照打包进去的依赖逐个列;许可证原文点进去看全文。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone">
+        <div class="inset-top"></div>
+        <header class="appbar"><span class="back" role="button" aria-label="返回"><svg viewBox="0 0 24 24"><use href="#i-back"/></svg></span><h1>GPL 3.0</h1></header>
+        <main class="content">
+<div class="license-text"><p>GNU GENERAL PUBLIC LICENSE Version 3, 29 June 2007</p><p>Copyright (C) 2007 Free Software Foundation, Inc. &lt;http://fsf.org/&gt; Everyone is permitted to copy and distribute verbatim copies of this license document, but changing it is not allowed.</p><p>Preamble</p><p>The GNU General Public License is a free, copyleft license for software and other kinds of works.</p><p>The licenses for most software and other practical works are designed to take away your freedom to share and change the works.  By contrast, the GNU General Public License is intended to guarantee your freedom to share and change all versions of a program--to make sure it remains free software for all its users.</p></div>
+        </main>
+        <nav class="tabbar"><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-plug"/></svg></span></span>连接</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-layers"/></svg></span></span>代理范围</span><span class="tab"><span class="pill"><span class="ic"><svg><use href="#i-key"/></svg></span></span>账号与配对</span><span class="tab on"><span class="pill"><span class="ic"><svg><use href="#i-download"/></svg></span></span>更新与诊断</span></nav>
+        <div class="inset-bottom"></div>
+      </div>
+      <figcaption><b>许可证原文</b>。按段落重排显示,字一个不改;可上下滚动。</figcaption>
+    </figure>
+
+  </div>
+</section>
+</body>
+</html>
