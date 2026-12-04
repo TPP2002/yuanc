@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-FW-STOPPED-VM-1204",
+  "slug": "yc-ipv6-probe-tls-1204",
+  "title": "IPv6 直连探测要对方真回 TLS 握手才算能直连,只靠过滤层时自检不再误报 IPv6 泄漏",
+  "goal": "一、要解决什么\n\n卡:WINCLIENT-FW-STOPPED-VM-1204。\n\n2026-12-04 在 Windows 防火墙服务停着的 Win10 虚拟机上实测 0.1.12:连接、断网保护(只靠系统过滤层)、断开、掉线重连、重启恢复都正常,但每次连上后环境自检报「IPv6 已封堵:未通过,IPv6 可直连,可能泄漏」。实测核实这是误报:去 2606:4700:4700::1111 的 IPv6 走隧道虚拟网卡,TCP 握手由隧道在本机接下(本端地址 fdfe:dcba:9876::1),TLS 握手失败,IPv6 并没有真出去。防火墙服务在运行时,防火墙规则只放行隧道的 IPv4 地址,握手被拦,所以以前没暴露;只靠过滤层时过滤层放行了隧道的 IPv6 地址,握手就被隧道接下了。\n\n现在的探测 SocketIpv6Probe 只要 TCP 握手成功就算「能直连」。改成:TCP 握手之后还要跟对方做完 TLS 握手才算能直连(不核证书:证书被换掉也说明包真出去了);握手失败、对方关连接、对方不说话超时、调用方取消,一律算不能直连。时限从 3 秒改成 5 秒,TLS 要多一个来回。\n\n二、产品文件怎么改:winclient/WinClient.Core/Environment/EnvironmentSelfCheck.cs(只改这两处)\n\na) 找到这一行:\n      using System.Net.Sockets;\n   在它后面加 1 行:\n      using System.Net.Security;\n\nb) 把整个 SocketIpv6Probe 类(从 public sealed class SocketIpv6Probe : IIpv6Probe 到它的右大括号)换成下面这段,一句一行,照抄,不拆行、不合并、不改名字、不加别的代码。缩进随意;空行随意加;注释随意加,但要单独占一行、以 // 开头。\n\npublic sealed class SocketIpv6Probe : IIpv6Probe\n{\nprivate readonly IPEndPoint endpoint;\nprivate readonly string host;\nprivate readonly TimeSpan limit;\npublic SocketIpv6Probe() : this(new IPEndPoint(IPAddress.Parse(\"2606:4700:4700::1111\"), 443), \"one.one.one.one\", TimeSpan.FromSeconds(5)) { }\ninternal SocketIpv6Probe(IPEndPoint endpoint, string host, TimeSpan limit)\n{\nthis.endpoint = endpoint;\nthis.host = host;\nthis.limit = limit;\n}\npublic async Task<bool> CanReachAsync(CancellationToken token)\n{\ntry\n{\nusing var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);\ntimeout.CancelAfter(limit);\nusing var socket = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);\nawait socket.ConnectAsync(endpoint, timeout.Token).ConfigureAwait(false);\nawait using var stream = new NetworkStream(socket, ownsSocket: false);\nawait using var tls = new SslStream(stream, leaveInnerStreamOpen: true);\nvar options = new SslClientAuthenticationOptions { TargetHost = host, RemoteCertificateValidationCallback = (_, _, _, _) => true };\nawait tls.AuthenticateAsClientAsync(options, timeout.Token).ConfigureAwait(false);\nreturn true;\n}\ncatch (Exception) { return false; }\n}\n}\n\n三、帮你看懂\n\n- 默认构造函数照旧探 2606:4700:4700::1111 的 443 端口,TargetHost 写 one.one.one.one;内部构造函数给测试用,换成本机 IPv6 回环上的测试服务端。ClientRuntime 里 new SocketIpv6Probe() 不用改。\n- NetworkStream 不接管 socket(ownsSocket: false),SslStream 不关内层流(leaveInnerStreamOpen: true),socket 由最外层的 using 关。\n- RemoteCertificateValidationCallback 永远放行:这里只判断「对方有没有真的应答 TLS」,不是建立可信连接,不传任何数据。\n- catch (Exception) 全吞、返回 false 是原来的写法,保留:探测失败一律当「没法直连」,由自检显示「通过」。\n\n四、测试文件:用命令写出,不许手改\n\n测试文件正本是 docs/plans/checks/yc_ipv6_probe_tls_1204_tests.txt(新文件 winclient/WinClient.Tests/Ipv6ProbeTests.cs)。单独执行这一条命令,把它原样写进去:\n\npython docs/plans/checks/yc_ipv6_probe_tls_1204.py write-tests\n\n新测试在改动前的代码上编译不过(内部构造函数还不存在),这就是证红。五条测试:本机接下握手后马上关连接、接下握手后一直不说话(1 秒时限)、对方真回 TLS(自签证书)、没人监听、调用方已取消。全在 IPv6 回环 ::1 上跑,不出网。\n\n五、检查脚本核什么(docs/plans/checks/yc_ipv6_probe_tls_1204.py,只读)\n\nSHAPE:产品文件去掉每行首尾空白、空行和 // 开头的注释行之后,必须正好等于「改动前的文件照二里的改法改完」的样子。不通过时它会写出第几个代码行应为什么、现在是什么,照着改。\nTESTS:测试文件和正本逐行一样(行尾空白、换行符不算)。\nSCOPE:相对主干只许改动或新增 winclient/WinClient.Core/Environment/EnvironmentSelfCheck.cs 和 winclient/WinClient.Tests/Ipv6ProbeTests.cs。\n\n六、做的时候守这几条\n\n- 只动上面两个文件。发现非改别的文件不可,交 blocked 写清是哪一个、为什么。\n- 测试文件只用四里的命令写出,不手改一个字;某条测试你认为写错了,交 blocked 写成结构化岔路(哪条、现象、你的判断),不改测试。\n- 不放宽、不删、不跳过任何别的现有断言;不改别的测试文件。\n- 不新增启动进程的代码;不改文档、不改版本号、不打包。\n- 验收命令单独一条执行,不要拼 cd &&、管道或重定向。\n- 次序:先执行四里的命令写出测试文件,申请 BUILD 看到编译失败作为证红;再照二改产品文件;之后按 BUILD → TEST → T-V6 → SHAPE → TESTS → SCOPE 跑。\n- 照契约写编译不过,或 SHAPE 说「改动前的样子和契约对不上」时,交 blocked 写成结构化岔路,不自己改契约里定稿的代码。\n\n七、交活说明要写\n\n- 两个文件各改了什么(一两句)。\n- 和二里的写法不一样的地方、为什么(没有就写没有)。\n- 没做、没验的:真机上没重跑环境自检(派单方在虚拟机上复测)。\n",
+  "background": "项目:Windows 客户端(.NET 9、C# 13),核心库 winclient/WinClient.Core,单元测试 winclient/WinClient.Tests(xUnit)。\n\n开工先读:\n- winclient/WinClient.Core/Environment/EnvironmentSelfCheck.cs(开头到 EnvironmentSelfCheck 类之前)\n- winclient/WinClient.Core/Client/ClientController.cs 里调用 ipv6Probe.CanReachAsync 的那一处(只读)\n- docs/plans/checks/yc_ipv6_probe_tls_1204_tests.txt(测试正本,只读)\n- docs/plans/checks/yc_ipv6_probe_tls_1204.py(验收脚本,只读)\n\n项目红线(任何任务都生效):只动本项目自己的服务、路由、防火墙规则;凭据不入库、不入日志;隧道断了不静默回落;安装更新幂等可回退;真机没测的不标通过;Windows 上拉起的子进程一律隐藏窗口(本单不新增启动进程的写法)。\n\n本仓跑法:dotnet 9.0.102;构建前会自动取两个第三方件(工位的 winclient/third_party/cache/ 里已备好压缩包时不联网)。验收命令由派单器在工位里跑。工位里不许装依赖;缺依赖停下交 blocked。\n\n卡面:看板 yuanc 项目 WINCLIENT-FW-STOPPED-VM-1204。",
+  "baseRef": "origin/main",
+  "nonGoals": [
+    "不改过滤层放行规则(WfpPlanner)和防火墙脚本",
+    "不改自检条目的名字、结果文字和明细文字",
+    "不改文档,不做真机实测,不打发布包,不改版本号"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Environment/EnvironmentSelfCheck.cs",
+    "winclient/WinClient.Tests/Ipv6ProbeTests.cs"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "android/**",
+    "scripts/**",
+    "docs/**",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.App/**",
+    "winclient/WinClient.UiTests/**",
+    "winclient/WinClient.Core/WinClient.Core.csproj",
+    "winclient/WinClient.Core/Client/**",
+    "winclient/WinClient.Core/Firewall/**",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj",
+    "winclient/WinClient.Tests/ControllerTests.cs",
+    "winclient/WinClient.Tests/EnvironmentSelfCheckTests.cs"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--no-build",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    },
+    {
+      "id": "T-V6",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~Ipv6ProbeTests|FullyQualifiedName~ControllerTests|FullyQualifiedName~EnvironmentSelfCheck"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "新测试类 Ipv6ProbeTests 五条全部真跑到并通过。"
+    },
+    {
+      "id": "SHAPE",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_ipv6_probe_tls_1204.py",
+        "shape"
+      ],
+      "required": true,
+      "timeoutSec": 120,
+      "failsOnBase": true
+    },
+    {
+      "id": "TESTS",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_ipv6_probe_tls_1204.py",
+        "tests"
+      ],
+      "required": true,
+      "timeoutSec": 120,
+      "failsOnBase": true
+    },
+    {
+      "id": "SCOPE",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_ipv6_probe_tls_1204.py",
+        "scope"
+      ],
+      "required": true,
+      "timeoutSec": 120
+    }
+  ],
+  "expectArtifacts": [],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 7200,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件与检查脚本。",
+    "执行 goal 四里的命令写出测试文件;申请 BUILD,看到编译失败作为证红。",
+    "照 goal 二改产品文件。",
+    "BUILD、TEST、T-V6、SHAPE、TESTS、SCOPE 全绿后交活;交活说明照 goal 七的要求写。"
+  ]
+}
