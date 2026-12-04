@@ -88,7 +88,7 @@ def expected_product() -> list[str]:
 def shape() -> int:
     want = expected_product()
     have = code_lines((ROOT / PRODUCT).read_text(encoding="utf-8-sig"))
-    for n, (w, h) in enumerate(zip(want, have), 1):
+    for n, (w, h) in enumerate(zip(want, have, strict=False), 1):
         if w != h:
             print(f"SHAPE 不通过:第 {n} 个代码行应为\n  {w}\n现在是\n  {h}")
             return 1
