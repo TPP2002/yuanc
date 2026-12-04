@@ -34,7 +34,7 @@ class PairingSessionSourceTests {
     }
     @Test fun emptyObfs() {
         val original = testPairing()
-        val pairing = PairingFile(original.rawJson, original.node.copy(hy2ObfsPassword = ""), original.displayName, null)
+        val pairing = PairingFile(original.rawJson, original.node.copy(hy2ObfsPassword = ""), original.deviceName, original.exportedAt, null)
         var output = ""
         val log = RedactingLog { output = it }
         PairingSessionSource(pairing, log)

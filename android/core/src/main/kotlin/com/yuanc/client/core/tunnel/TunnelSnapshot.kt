@@ -13,6 +13,7 @@ data class TunnelSnapshot(
     val exit: ExitStatus = ExitStatus.Unchecked,
     val hint: String? = null,
     val message: String? = null,
+    val exitIp: String? = null,
 ) {
     fun encode(): String = json.encodeToString(this)
 

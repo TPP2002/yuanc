@@ -16,6 +16,7 @@ class PairingSaveException(cause: IOException) : IOException(cause)
 class PairingRepository(context: Context) {
     private val store = PairingStore(File(context.filesDir, "pairing"), KeystoreCipher())
     fun load(): PairingFile? = store.load()
+    fun clear() = store.clear()
     fun importFrom(resolver: ContentResolver, uri: Uri): PairingFile {
         val bytes = (resolver.openInputStream(uri) ?: throw FileNotFoundException()).use { input ->
             val output = ByteArrayOutputStream()

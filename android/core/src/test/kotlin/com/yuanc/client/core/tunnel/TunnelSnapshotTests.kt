@@ -22,7 +22,14 @@ class TunnelSnapshotTests {
     @Test fun nullFieldsAreEncoded() {
         val snapshot = TunnelSnapshot()
         val text = snapshot.encode()
-        listOf("state", "exit", "hint", "message").forEach { assertTrue(text.contains("\"$it\"")) }
+        listOf("state", "exit", "hint", "message", "exitIp").forEach { assertTrue(text.contains("\"$it\"")) }
+        assertEquals(snapshot, TunnelSnapshot.decode(text))
+    }
+
+    @Test fun exitIpRoundTrip() {
+        val snapshot = TunnelSnapshot(exitIp = "203.0.113.4")
+        val text = snapshot.encode()
+        assertTrue(text.contains("\"exitIp\""))
         assertEquals(snapshot, TunnelSnapshot.decode(text))
     }
 

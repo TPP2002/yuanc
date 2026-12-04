@@ -4,13 +4,15 @@ import kotlinx.serialization.json.*
 import com.yuanc.client.core.logging.RedactingLog
 import com.yuanc.client.core.net.Ipv4
 
-class PairingFile(val rawJson: String, val node: NodeInfo, val displayName: String, val warning: String?) {
+class PairingFile(val rawJson: String, val node: NodeInfo, val deviceName: String?, val exportedAt: String?, val warning: String?) {
     fun registerSecrets(log: RedactingLog) {
         log.registerSecret(node.uuid)
         log.registerSecret(node.hy2Password)
         if (node.hy2ObfsPassword.isNotEmpty()) log.registerSecret(node.hy2ObfsPassword)
     }
     companion object {
+        const val LEGACY_V1_WARNING = "配对文件是旧版,备用线路可能不可用,建议在小主机上重新导出"
+        const val LEGACY_V2_WARNING = "配对文件是旧版,没有备用线路混淆参数;节点已启用混淆时备用线路不可用,建议在小主机上重新导出"
         private const val malformed = "配对文件格式不正确或缺少必填字段，请重新导出。"
         private fun fail(message: String): Nothing = throw PairingFormatException(message)
         private fun str(e: JsonElement?): String? = (e as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -59,9 +61,14 @@ class PairingFile(val rawJson: String, val node: NodeInfo, val displayName: Stri
             if (password.isNullOrEmpty()) fail("配对密码不能为空。")
             if (sni.isNullOrBlank()) fail("配对文件缺少连接校验名称。")
             val node=NodeInfo(host!!,realityPort,hy2Port,sni,publicKey!!,shortId!!,uuid!!,password,serverName ?: "exitnode",cert?.filterNotNull() ?: emptyList(),obfs ?: "",zone ?: "",country ?: "")
-            val label=str(obj["device_name"])?.takeUnless { it.isBlank() } ?: str(obj["exported_at"])?.takeUnless { it.isBlank() } ?: "未注明导出时间"
-            val warning=when(version) { "ycpair/3" -> null; "ycpair/2" -> "配对文件是旧版,没有备用线路混淆参数;节点已启用混淆时备用线路不可用,建议在小主机上重新导出"; else -> "配对文件是旧版,备用线路可能不可用,建议在小主机上重新导出" }
-            return PairingFile(json,node,label,warning)
+            val deviceName = str(obj["device_name"])?.takeUnless { it.isBlank() }
+            val exportedAt = str(obj["exported_at"])?.takeUnless { it.isBlank() }
+            val warning = when (version) {
+                "ycpair/3" -> null
+                "ycpair/2" -> LEGACY_V2_WARNING
+                else -> LEGACY_V1_WARNING
+            }
+            return PairingFile(json, node, deviceName, exportedAt, warning)
         }
     }
 }

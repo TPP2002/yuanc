@@ -35,7 +35,7 @@ class PairingStoreTests {
         store.save(pair)
         assertEquals(pair.rawJson, store.load()!!.rawJson)
         assertTrue(store.load()!!.rawJson.contains("保留"))
-        assertEquals("手机", store.load()!!.displayName)
+        assertEquals("手机", store.load()!!.deviceName)
     }
     @Test fun encrypted() {
         val pair = testPairing()
