@@ -190,8 +190,8 @@ def tests() -> int:
         bad += [f"{rel} 还留着用例 {n}" for n in names if re.search(rf"\b{re.escape(n)}\s*\(", text)]
     for rel in NEW_TEST_FILES:
         text = read(rel) or ""
-        if "Skip" in text:
-            bad.append(f"{rel} 里有 Skip")
+        if re.search(r"\bSkip\s*=", text):
+            bad.append(f"{rel} 里有 Skip =(把用例标成跳过)")
     for line in bad:
         print(f"TESTS 不通过:{line}")
     if not bad:
