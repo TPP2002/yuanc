@@ -1,0 +1,194 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-UNINSTALL-THEN-INSTALL-1205",
+  "slug": "yc-uninstall-install-1205",
+  "title": "双击新安装包先卸载旧版再装新版:安装包不再被托盘里的旧界面拦下,失败原因带回界面并写安装记录",
+  "goal": "一、要解决什么\n\n卡:WINCLIENT-UNINSTALL-THEN-INSTALL-1205(并入 WINCLIENT-MANUAL-UPGRADE-OLD-DIRS-1203、WINCLIENT-INSTALL-FAIL-REASON-1204)。\n\n负责人 2026-12-05 原话:「就是每次更新前先卸载，然后再帮他安装新的安装包，就是像正常的商业软件那种更新模式一样。能不能加一个卸载更新机制呢？」\n\n现象:朋友电脑装着 0.1.11,开机后托盘里挂着 0.1.11 的界面(登录自启 --tray)。他双击 0.1.12、0.1.13 安装包,看到的都是 0.1.11 的界面,新版装不上。\n\n根因(已读代码核实):\n1. winclient/WinClient.App/App.xaml.cs 的 OnStartup 用 Local\\YuanC-ShowWindow 做单实例。下载来的安装包启动时发现这个事件已被托盘里的旧界面占着,就唤起旧窗口并退出,根本走不到 UiHandover 判出的「可安装新版本」。\n2. 后台服务只接受安装目录(%ProgramFiles%\\YuanC\\app)之下的程序发 disconnect(CallerIdentity)。安装包在下载目录里,直接向旧后台发断开会被拒。所以「卸载旧版」这一步要由已经复制进安装目录的新程序来执行。\n\n要做成的样子(用户视角):\n- 托盘里挂着旧版界面时,双击新安装包,打开的是新包自己的窗口,显示「可安装新版本」和新提示语。\n- 点「安装这个版本」、确认一次管理员:先断开连接、卸载旧版(撤断网保护、停后台、删开机自启、删开始菜单和桌面图标与卸载入口、关掉旧版界面),再装新版;新版后台应答新版本号才算装好;装好后安装目录只剩新版一个版本目录,旧内核目录清掉;界面换成新装的那一份。配对文件、设置、日志都保留。\n- 任一步失败,界面显示这一步对应的原因(见三.2 的提示原文),每一步写进 %ProgramData%\\YuanC\\run\\install.log,诊断导出带上这份记录。\n- 自动更新(UpdateApplier 那条路)不变:它在没人看着时跑,不断开连接。\n\n二、整体顺序(ReplaceInstall.RunAsync 的编排,宿主接口见三.2)\n\n1. 写记录「安装开始:这个文件是 {version}。」\n2. CopyProgram():把本文件复制到 app\\{version}\\YuanC-Client.exe 并核对内容(就是现在 InstallAsync 开头那段复制与哈希核对)。抛异常 → 记「复制程序失败:{异常类型名}。」→ 返回 CopyFailed。此时什么都没动。\n3. previous = RegisteredExecutable();replacing = ServiceInstaller.SwitchesExecutable(previous, 目标程序)。previousVersion = previous 所在目录名。记「没有已装的后台服务。」或「已装的是 {previousVersion}。」\n4. replacing 为真时:\n   a) RetireAsync(目标程序)。抛异常 → 记「卸载旧版失败:{异常类型名}。新版没有安装。」→ 返回 RetireFailed;后面一步都不做。\n   b) 记「旧版已卸载。」;n = CloseInstalledUi();记「关掉旧版界面 {n} 个。」\n5. RegisterAsync(目标程序) → StartAsync() → WaitHealthyAsync(version),返回 false 视同失败。这三步任一抛异常或等不到应答:\n   - 记「新版后台没起来:{异常类型名}。」(等不到应答写 TimeoutException)\n   - replacing 为假 → 返回 ServiceFailed(不回退,不清理)。\n   - replacing 为真 → 回退:Exists(previous) 为假 → 记「旧版程序已不在,没有改回。」→ 返回 RollbackMissing;否则依次 StopAsync()、RegisterAsync(previous)、StartAsync(),任一抛异常 → 记「改回旧版失败:{异常类型名}。」→ 返回 RollbackFailed;都成了 → ApplyEntryPoints(previous, previousVersion) → 记「已改回 {previousVersion}。」→ 返回 RolledBack。回退路径一律不调 CleanupOld。\n6. 记「新版后台已应答。」;failed = ApplyEntryPoints(目标程序, version),failed 非空记「{用顿号连起来的项}没有建成。」\n7. (deleted, kept) = CleanupOld(目标程序);记「清理旧版本:删掉 {deleted} 个,留下 {kept} 个。」\n8. 记「安装完成。」→ 返回 Ok。\n\n编排里 catch 用 catch (Exception ex):这里任何失败都要走到回退或如实报,不能让异常漏出去留下半装状态。ApplyEntryPoints、CleanupOld、CloseInstalledUi、Log 按接口约定不抛,编排不另包 try。\n\n三、核心库(winclient/WinClient.Core)\n\n1. Hosting/UiHandover.cs 加(其余不动):\npublic const string InstalledInstanceName = @\"Local\\YuanC-ShowWindow\";\npublic const string SetupInstanceName = @\"Local\\YuanC-Setup-ShowWindow\";\npublic static string SingleInstanceName(string currentExecutable, string appRoot) => ServerIdentity.IsImageUnderRoot(currentExecutable, appRoot) ? InstalledInstanceName : SetupInstanceName;\n\n2. 新文件 Hosting/ReplaceInstall.cs,命名空间 WinClient.Core.Hosting,放三样:\n\npublic enum InstallOutcome { Ok = 0, Failed = 1, DataDirectoryFailed = 20, CopyFailed = 21, RetireFailed = 22, ServiceFailed = 23, RolledBack = 24, RollbackMissing = 25, RollbackFailed = 26 }\n(数值就是 --install 的进程退出码,界面靠它取提示;每个成员单独一行写「名字 = 数值,」。)\n\npublic interface IReplaceInstallHost\n{\n    string CopyProgram();                                  // 复制并核对,返回目标程序完整路径;失败抛\n    string? RegisteredExecutable();                        // 服务登记的程序完整路径;没有服务或读不到为 null\n    bool Exists(string path);\n    Task RetireAsync(string executable);                   // 用 executable 执行 --retire;失败抛\n    int CloseInstalledUi();                                // 关掉安装目录里还开着的界面,返回个数;不抛\n    Task RegisterAsync(string executable);                 // 服务登记指向 executable(没有服务就新建)、说明、失败重启、开机自启值;失败抛\n    Task StartAsync();                                     // 启动服务并等到运行中;失败抛\n    Task StopAsync();                                      // 停服务并等到已停止;失败抛\n    Task<bool> WaitHealthyAsync(string version);           // 读到该版本号的状态应答为 true\n    IReadOnlyList<string> ApplyEntryPoints(string executable, string version); // 返回没建成的项;不抛\n    (int Deleted, int Kept) CleanupOld(string keepExecutable); // 不抛\n    void Log(string line);                                 // 不抛\n}\n\npublic static class ReplaceInstall { public static async Task<InstallOutcome> RunAsync(IReplaceInstallHost host, string version) — 按第二节实现。 }\n\npublic static class InstallOutcomeText { public static string For(int exitCode) }:0 返回空串;下列八个码返回对应原文;其他任何数(含负数、99)返回 Failed 那句。原文一字不改(全角标点):\n1 Failed:操作未完成，请重试或联系管理员。\n20 DataDirectoryFailed:数据目录权限没能设好，没有安装。请重启电脑后再试，或联系管理员。\n21 CopyFailed:新版程序没能复制到安装目录，电脑上的版本没有变。可能被安全软件拦下了，请允许后再试，或联系管理员。\n22 RetireFailed:旧版没能卸载，新版没有安装。请重启电脑后再点一次「安装这个版本」，还不行就联系管理员。\n23 ServiceFailed:后台服务没能启动。请重启电脑后再试，或联系管理员。\n24 RolledBack:新版本的后台服务未能启动，已改回原来的版本，可以照常连接。请联系管理员。\n25 RollbackMissing:新版本的后台服务未能启动，原来的版本已经不在，没有改回。请重新安装，或联系管理员。\n26 RollbackFailed:新版本的后台服务未能启动，改回原来的版本也没成功。请重启电脑，或联系管理员。\n\n3. 新文件 Hosting/InstallCleanup.cs:\npublic static class InstallCleanup { public static IReadOnlyList<string> Select(string appRoot, string keepExecutable, IEnumerable<string> appDirectories, string binRoot, string keepKernelVersion, IEnumerable<string> binDirectories) }\n纯函数,不碰磁盘,返回要删的目录完整路径(按不分大小写去重):\n- keep 目录 = keepExecutable 的所在目录;它不是 appRoot 下的合法版本目录(UpdatePlanner.IsVersionDirectory 为假)时,返回空列表,什么都不删。\n- appDirectories 里 UpdatePlanner.IsVersionDirectory(appRoot, 目录) 为真、且不等于 keep 目录(不分大小写、按完整路径比)的,选上。\n- binDirectories 里父目录等于 binRoot(完整路径、去掉末尾分隔符、不分大小写比)、目录名匹配 ^[0-9]+(\\.[0-9]+){1,3}$、且不等于 keepKernelVersion 的,选上;keepKernelVersion 为空或空白时内核目录一个都不选。\n- 其他一律不选(非法目录名、根以外的目录)。\n\n4. Kernel/KernelInstaller.cs 加 public static string EmbeddedVersion(IKernelSource source) => new KernelInstaller(source).ReadManifest().Version;(复用现有读清单,其余不动)\n\n5. Diagnostics/DiagnosticsCollector.cs:LogNames 末尾加 \"install.log\",即 ...,\"killswitch-recovery.log\", \"install.log\"]。\n\n6. Hosting/SwitchedStart.cs:删掉 RolledBackMessage、NoPreviousMessage、RollbackNotRunningMessage 三个常量和 FailureMessage 方法(安装流程不再用);WaitHealthyAsync 与其余部分不动。\n\n四、界面程序(winclient/WinClient.App)\n\n1. App.xaml.cs:加字段 private string instanceName = UiHandover.InstalledInstanceName;OnStartup 第一行算 instanceName = UiHandover.SingleInstanceName(InstallerRunner.CurrentExecutable, UpdatePlanner.DefaultAppRoot);OnStartup 和 RestoreSingleInstance 里两处 new EventWaitHandle 的名字都改用 instanceName。文件里不再出现 \"Local\\YuanC-ShowWindow\" 字面量。其余不动。\n\n2. Program.cs:在 case \"--uninstall\": 那一组里加 case \"--retire\":,一样交给 new InstallerRunner().RunAsync(role)。\n\n3. Hosting/InstallerRunner.cs:\n- RunAsync 的 switch:\"--install\" 返回 (int)await InstallAsync();\"--retire\" 执行 RetireInstalledAsync(deleteService: false);\"--uninstall\" 执行 RetireInstalledAsync(deleteService: true);\"--repair\" 不变。管理员检查与现有 catch 保持原样(返回 1)。\n- InstallAsync() 改为返回 Task<InstallOutcome>:先 EnsureDataDirectory(),它抛异常就返回 InstallOutcome.DataDirectoryFailed;取 ServiceInstaller.ReleaseVersion(信息版本) 作 version;建 var log = new RedactingLog(new RollingFileLog(Path.Combine(ClientSettings.DataDirectory, \"run\", \"install.log\")));return await ReplaceInstall.RunAsync(new Host(...), version)。\n- 加私有嵌套类 Host : IReplaceInstallHost,复用本文件现有私有方法:\n  CopyProgram = 现有复制与两次哈希核对那段,返回 destination;\n  RegisteredExecutable = RegisteredServiceExecutable();Exists = File.Exists;\n  RetireAsync(executable) = new ProcessStartInfo { FileName = executable, WorkingDirectory = 它的目录, UseShellExecute = false, CreateNoWindow = true },ArgumentList.Add(\"--retire\"),起进程等它退出,最多等 3 分钟;超时就 Kill(entireProcessTree: true) 并抛 TimeoutException;退出码非 0 抛 InvalidOperationException;\n  CloseInstalledUi = InstalledUi.CloseAll();\n  RegisterAsync(exe) = 现有 Configure(exe, ServiceStatus() is not null)、Describe、FailureActions、FailureFlag 四条命令 + 写 HKLM Run 值(内容相同不重写,沿用现有写法);\n  StartAsync = 现有 StartAsync();StopAsync = 现有 StopServiceAsync();\n  WaitHealthyAsync(version) = 用 UpdateWindowsHost 的 ReadStatusAsync / Now / DelayAsync 调 SwitchedStart.WaitHealthyAsync(写法照现有 StartSwitchedAsync 里那段);\n  ApplyEntryPoints = EntryPoints.ForMachine().Apply(exe, version),并照旧 Report(..., EntryPoints.ApplyFailedSuffix) 写标准错误;\n  CleanupOld(keep) = appRoot 取 UpdatePlanner.DefaultAppRoot,binRoot 取 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), ClientSettings.ProductName, \"bin\"),内核版本取 KernelInstaller.EmbeddedVersion(new EmbeddedKernelSource())(取不到按空串),目录不存在当空列表;对 InstallCleanup.Select 选出的每个目录,UpdateApplier.HasLinks 为真就算留下,否则 Directory.Delete(目录, recursive: true),IOException / UnauthorizedAccessException 算留下;整段不抛;\n  Log = log.Write(line),写失败吞掉(安装记录写不进不能让安装失败)。\n- 删掉 StartSwitchedAsync(被 ReplaceInstall 的回退取代)。\n- 现有 UninstallAsync 改名 RetireInstalledAsync(bool deleteService),主体不变,只改两处:「删除后台服务」那一步只在 deleteService 为真时做;deleteService 为假时,在删开机自启值之前清掉自动更新的进行中记录:var store = new UpdateStore(); if (store.HasPending) store.DeletePending();,失败抛 SafeError(\"更新记录没能清掉，卸载旧版已停止。\")。\n- ElevateAsync 改成 public static async Task<int> ElevateAsync(string action),返回提权进程的退出码(取消管理员确认等现有异常照旧往外抛)。ElevationInfo 不变,不把 --retire 加进提权白名单。\n\n4. 新文件 Hosting/InstalledUi.cs(照抄即可,可加注释):\nusing System.ComponentModel;\nusing System.Diagnostics;\nusing WinClient.Core.Ipc;\nusing WinClient.Core.Update;\nnamespace WinClient.App.Hosting;\n/// <summary>关掉安装目录里还开着的本产品界面:只认安装目录里的程序,不动本进程和会话 0 里的服务进程。</summary>\npublic static class InstalledUi\n{\n    public const string ProcessName = \"YuanC-Client\";\n    public static int CloseAll()\n    {\n        var closed = 0;\n        foreach (var process in Process.GetProcessesByName(ProcessName))\n        {\n            try\n            {\n                if (process.Id == Environment.ProcessId || process.SessionId == 0) continue;\n                if (process.MainModule?.FileName is { } image && CallerIdentity.IsTrusted(image, UpdatePlanner.DefaultAppRoot))\n                {\n                    process.Kill();\n                    process.WaitForExit(5000);\n                    closed++;\n                }\n            }\n            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException) { }\n            finally { process.Dispose(); }\n        }\n        return closed;\n    }\n}\n\n5. Hosting/UninstallPrompt.cs:删掉私有方法 CloseRunningUi,原调用处改 InstalledUi.CloseAll();提权那句改成 InstallerRunner.ElevateAsync(\"--uninstall\").GetAwaiter().GetResult() == 0。其余不动。\n\n6. Hosting/UpdateApplier.cs:只把 private static bool HasLinks(DirectoryInfo directory) 改成 internal static,别的一个字不动。\n\n7. MainViewModel.cs:\n- ElevateAsync 属性改成 internal Func<string, Task<int>> ElevateAsync { get; set; } = InstallerRunner.ElevateAsync;\n- MainActionAsync 里 if (!await ElevateAsync(action)) {...} 改成:var code = await ElevateAsync(action); if (code != 0) { Update(snapshot with { Message = InstallOutcomeText.For(code) }); return; } 后面照旧 await InitializeCoreAsync();\n- UiHandoverKind.Upgrade 分支的 Message 改成:$\"已装 {decision.InstalledVersion}，这个文件是 {CurrentVersion}。安装会先断开连接并卸载旧版（配对和设置保留），装好后再点「连接」，需管理员确认一次。\"\n- 其余不动(StatusPresentation 的「可安装新版本」「安装这个版本」「这个文件比电脑上装的版本新」不改)。\n\n五、测试(新测试只写临时目录或纯内存,不往仓库里写文件;不许 Skip)\n\n1. 新文件 winclient/WinClient.Tests/ReplaceInstallTests.cs:自带一个假宿主(按顺序记下每次调用和参数,可配置哪一步抛异常、WaitHealthyAsync 返回什么、Exists 返回什么、RegisteredExecutable 返回什么),下面 13 个用例名一字不改:\n- FreshInstallRegistersStartsChecksThenEntriesAndCleanup:没有已装服务。调用顺序恰为 CopyProgram、RegisteredExecutable、RegisterAsync(新)、StartAsync、WaitHealthyAsync(版本)、ApplyEntryPoints(新, 版本)、CleanupOld(新);没调 RetireAsync、CloseInstalledUi;返回 Ok。\n- UpgradeRetiresOldClosesUiThenInstallsNew:已装 app\\0.1.11,装 0.1.14。顺序恰为 CopyProgram、RegisteredExecutable、RetireAsync(新)、CloseInstalledUi、RegisterAsync(新)、StartAsync、WaitHealthyAsync(\"0.1.14\")、ApplyEntryPoints(新, \"0.1.14\")、CleanupOld(新);返回 Ok。\n- CopyFailureChangesNothing:CopyProgram 抛异常;之后一个改动步骤都没调(没有 RetireAsync、RegisterAsync、StartAsync、StopAsync、ApplyEntryPoints、CleanupOld、CloseInstalledUi);返回 CopyFailed。\n- RetireFailureInstallsNothing:RetireAsync 抛异常;没调 CloseInstalledUi、RegisterAsync、StartAsync、ApplyEntryPoints、CleanupOld;返回 RetireFailed。\n- UnhealthyNewVersionRollsBackToPrevious:WaitHealthyAsync 返回 false,旧程序在;新版之后依次 StopAsync、RegisterAsync(旧)、StartAsync、ApplyEntryPoints(旧, \"0.1.11\");没调 CleanupOld;返回 RolledBack。\n- StartFailureRollsBackToPrevious:第一次 StartAsync 抛异常,旧程序在;同样回退,返回 RolledBack,没调 WaitHealthyAsync 之后的 ApplyEntryPoints(新)和 CleanupOld。\n- MissingPreviousIsNotRolledBack:新版等不到应答,Exists(旧) 为假;没调 StopAsync、RegisterAsync(旧)、CleanupOld;返回 RollbackMissing。\n- FailedRollbackIsReported:新版等不到应答,回退时第二次 StartAsync 抛异常;没调 ApplyEntryPoints 和 CleanupOld;返回 RollbackFailed。\n- FreshInstallFailureDoesNotRollBack:没有已装服务,WaitHealthyAsync 返回 false;没调 StopAsync、CleanupOld、ApplyEntryPoints;返回 ServiceFailed。\n- SameExecutableIsNotRetired:服务登记的就是目标程序(同一路径,大小写不同);没调 RetireAsync、CloseInstalledUi;返回 Ok。\n- EveryRunWritesInstallLog:成功的一次,记录第一行以「安装开始」开头、最后一行是「安装完成。」;RetireAsync 抛异常的一次,记录里有一行以「卸载旧版失败」开头。\n- OutcomeTextsAreTheAgreedTexts:InstallOutcomeText.For 对 1、20~26 返回三.2 的原文;For(0) 为空串;For(99)、For(-1) 返回 Failed 那句。\n- OutcomeCodesAreFixed:九个成员的整数值逐个等于三.2 写的数。\n\n2. 新文件 winclient/WinClient.Tests/InstallCleanupTests.cs,5 个用例名一字不改(路径用 Path.Combine 拼在一个虚构根下,不建真目录):\n- SelectsOtherVersionDirectoriesOnly:app 下 0.1.10、0.1.11、0.1.14,keep 在 0.1.14 → 选出 0.1.10、0.1.11。\n- SkipsNonVersionAndForeignDirectories:app 下有 backup、0.1.11 的兄弟目录在别的根下 → 都不选。\n- SelectsNothingWhenKeepIsNotAVersionDirectory:keep 在下载目录 → 空列表。\n- SelectsOldKernelDirectoriesOnly:bin 下 1.13.21、1.14.7、tmp,keepKernelVersion 1.14.7 → 只选 1.13.21。\n- KeepsKernelDirectoriesWhenKernelVersionUnknown:keepKernelVersion 为空串 → bin 一个都不选。\n\n3. winclient/WinClient.Tests/UiHandoverTests.cs 加两个用例:InstalledCopyUsesInstalledInstanceName(安装根下的程序 → InstalledInstanceName,并断言它等于 @\"Local\\YuanC-ShowWindow\")、SetupCopyUsesSetupInstanceName(下载目录里的程序 → SetupInstanceName)。原有用例一个字不动。\n\n4. winclient/WinClient.Tests/SwitchedStartTests.cs:只删 FailureMessageSaysWhatHappened 和 MessagesAreTheAgreedTexts 两个用例(它们测的代码删了),其余一个字不动。\n\n5. winclient/WinClient.Tests/DiagnosticsCollectorTests.cs:只在 LogNames 多一项而必须跟着改时才改,改了在交活说明里写清哪一行、为什么。\n\n6. winclient/WinClient.UiTests/ViewModelTests.cs:\n- 既有用例里 ElevateAsync 的假实现跟着改类型:Task.FromResult(true) 改 Task.FromResult(0),Task.FromResult(false) 改 Task.FromResult(1),lambda 里 return true / false 同样改;「这个文件比已装的新时先提示安装再交接」里断言 Message 结尾的那句改成新提示语的结尾「安装会先断开连接并卸载旧版（配对和设置保留），装好后再点「连接」，需管理员确认一次。」。这几处之外,既有用例一个字不动。\n- 新加用例 安装失败时显示退出码对应的原因且不交接:判定为 Upgrade,ElevateAsync 返回 24;主操作后 Message 等于 InstallOutcomeText.For(24),DecideHandoverAsync 只被调了一次(没有重新初始化),Handover 没被调用。\n\n六、文档\n\n1. docs/winclient/服务化与自启说明.md:\n- 「界面换到安装目录里的那一份」一节:表格「内容不同，且这个文件的版本号更高」那行的做法改为「显示「可安装新版本」，主按钮「安装这个版本」：先卸载旧版再装新版，装好后换过去」;加一段单实例的写法:安装目录里的界面用 Local\\YuanC-ShowWindow,安装目录之外的程序(下载来的安装包)用 Local\\YuanC-Setup-ShowWindow,所以托盘里挂着旧版界面时双击新安装包打开的是安装包自己的窗口;同一类程序第二次双击仍只唤起已开的那个窗口;「交接前先释放 Local\\YuanC-ShowWindow」改成「交接前先释放本进程的单实例事件」。\n- 原「覆盖安装:」开头到「停服务不撤断网保护。」那几段,整段换成「装新版:先卸载旧版再装」:写第二节的顺序;为什么卸载要由复制进安装目录的新程序执行 --retire(后台只接受安装目录里程序的断开指令);--retire 和 --uninstall 的区别(保留服务登记、清自动更新进行中记录、不删服务);九个结果码与界面提示原文的对照表(三.2 的原文逐字);install.log 记什么(每步一行,只有版本号、步骤和异常类型名,没有地址和凭据);清理规则(只在新版应答后清,只删合法版本目录名与版本号样式的内核目录,不跟符号链接,删不掉的留下);装新版会断开连接、装好后要再点连接,配对和设置保留;自动更新不走这条路,不断开连接。\n- 卸载一节末句「程序版本目录也不自动清理。」改成「从「应用和功能」卸载不删程序版本目录，下次安装成功后会清掉。」\n- 真机待验证清单里「覆盖安装:」那条改写为新流程的待验项:托盘挂着旧版界面时双击新包能看到「可安装新版本」;安装后旧界面关掉、新界面打开、安装目录只剩新版、旧内核目录清掉、配对保留、要再点连接;新版后台起不来时改回旧版并提示原文。仍标「真机未测」。\n2. docs/winclient/诊断导出说明.md:在 killswitch-recovery.log 那条之后加一条 install.log:手动安装(双击安装包点安装)每一步一行,记 UTC 时间、版本号、步骤结果和失败时的异常类型名。\n\n七、交活说明要写的\n\n- 每个验收项的结论;新测试的个数。\n- 改了 DiagnosticsCollectorTests 的话,写哪一行、为什么。\n- 遇到契约没写到的选择(例如某个既有测试因为接口改类型而编译不过、契约没点名),停下交 blocked 写岔路,不自己定。",
+  "background": "项目:澳洲出口节点与一键客户端。Windows 客户端 .NET 9 WPF,核心库 winclient/WinClient.Core,界面与后台服务 winclient/WinClient.App(同一个 exe 按启动参数分角色),单元测试 winclient/WinClient.Tests 与 winclient/WinClient.UiTests(xUnit)。\n\n开工先读(读全文):\n- winclient/WinClient.App/App.xaml.cs、Program.cs、Hosting/InstallerRunner.cs、Hosting/UninstallPrompt.cs\n- winclient/WinClient.App/MainViewModel.cs 第 20~60 行与 InitializeCoreAsync、MainActionAsync 两个方法\n- winclient/WinClient.App/Hosting/UpdateApplier.cs 的 Complete 与 HasLinks;Hosting/UpdateWindowsHost.cs 的 ReadStatusAsync\n- winclient/WinClient.Core/Hosting/UiHandover.cs、ServiceInstaller.cs、SwitchedStart.cs、EntryPoints.cs\n- winclient/WinClient.Core/Update/UpdatePlanner.cs、UpdateStore.cs;Kernel/KernelInstaller.cs;Ipc/CallerIdentity.cs、ServerIdentity.cs;Diagnostics/DiagnosticsCollector.cs 的 LogNames\n- winclient/WinClient.Tests/UiHandoverTests.cs、SwitchedStartTests.cs;winclient/WinClient.UiTests/ViewModelTests.cs 第 180~345 行\n- docs/winclient/服务化与自启说明.md 第 30~70 行与「从系统「应用和功能」卸载」一节、真机待验证清单\n- docs/plans/checks/yc_uninstall_install_1205.py(验收脚本,只读)\n\n项目红线(任何任务都生效):只动本项目自己的服务、路由、防火墙规则;凭据不入库、不入日志(install.log 只写版本号、步骤和异常类型名);隧道断了不静默回落;安装更新幂等可回退;真机没测的不标通过;Windows 上拉起的子进程一律隐藏窗口(--retire 子进程 UseShellExecute = false、CreateNoWindow = true)。\n\n本仓跑法:dotnet 9;构建前会自动取两个第三方件(工位 winclient/third_party/cache/ 里已备好压缩包时不联网)。验收命令由派单器在工位里跑,工人自己不跑 dotnet build / test / restore / publish(会留下复用的构建节点,把后面的验收弄坏),要验就按验收编号申请。工位里不许装依赖;缺依赖停下交 blocked。测试只写临时目录或纯内存,不往受测目录写文件。\n\n卡面:看板 yuanc 项目 WINCLIENT-UNINSTALL-THEN-INSTALL-1205。",
+  "baseRef": "origin/main",
+  "nonGoals": [
+    "自动更新(UpdateApplier 的流程、UpdatePlanner 的保留规则)不改;UpdateApplier.cs 只把 HasLinks 改成 internal",
+    "从「应用和功能」卸载不删程序目录(另卡);--uninstall 除改名共用 RetireInstalledAsync 外行为不变",
+    "后台服务的调用者核验(CallerIdentity、ControlService)不改",
+    "StatusPresentation、界面布局、其他提示语不改;不改版本号、不打包、不做真机实测"
+  ],
+  "allowedPaths": [
+    "docs/winclient/服务化与自启说明.md",
+    "docs/winclient/诊断导出说明.md",
+    "winclient/WinClient.App/App.xaml.cs",
+    "winclient/WinClient.App/Hosting/InstalledUi.cs",
+    "winclient/WinClient.App/Hosting/InstallerRunner.cs",
+    "winclient/WinClient.App/Hosting/UninstallPrompt.cs",
+    "winclient/WinClient.App/Hosting/UpdateApplier.cs",
+    "winclient/WinClient.App/MainViewModel.cs",
+    "winclient/WinClient.App/Program.cs",
+    "winclient/WinClient.Core/Diagnostics/DiagnosticsCollector.cs",
+    "winclient/WinClient.Core/Hosting/InstallCleanup.cs",
+    "winclient/WinClient.Core/Hosting/ReplaceInstall.cs",
+    "winclient/WinClient.Core/Hosting/SwitchedStart.cs",
+    "winclient/WinClient.Core/Hosting/UiHandover.cs",
+    "winclient/WinClient.Core/Kernel/KernelInstaller.cs",
+    "winclient/WinClient.Tests/DiagnosticsCollectorTests.cs",
+    "winclient/WinClient.Tests/InstallCleanupTests.cs",
+    "winclient/WinClient.Tests/ReplaceInstallTests.cs",
+    "winclient/WinClient.Tests/SwitchedStartTests.cs",
+    "winclient/WinClient.Tests/UiHandoverTests.cs",
+    "winclient/WinClient.UiTests/ViewModelTests.cs"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "android/**",
+    "scripts/**",
+    "docs/plans/**",
+    "docs/acceptance/**",
+    "docs/design/**",
+    "docs/口径速查表.md",
+    "docs/开工须知.md",
+    "docs/授权页.md",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.Core/WinClient.Core.csproj",
+    "winclient/WinClient.App/WinClient.App.csproj",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj",
+    "winclient/WinClient.UiTests/WinClient.UiTests.csproj",
+    "winclient/WinClient.Core/Ipc/**",
+    "winclient/WinClient.Core/Client/**",
+    "winclient/WinClient.Core/Firewall/**",
+    "winclient/WinClient.App/Hosting/ControlService.cs",
+    "winclient/WinClient.App/Hosting/UpdateWindowsHost.cs",
+    "winclient/WinClient.App/Presentation/**",
+    "winclient/WinClient.UiTests/Baselines/**"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--no-build",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 2400
+    },
+    {
+      "id": "T-NEW",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~ReplaceInstallTests|FullyQualifiedName~InstallCleanupTests|FullyQualifiedName~UiHandoverTests|FullyQualifiedName~SwitchedStartTests|FullyQualifiedName~DiagnosticsCollectorTests"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "ReplaceInstallTests 13 个、InstallCleanupTests 5 个、UiHandoverTests 新增 2 个全部真跑到并通过。"
+    },
+    {
+      "id": "T-UI",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.UiTests/WinClient.UiTests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~ViewModelTests"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "SHAPE",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_uninstall_install_1205.py",
+        "shape"
+      ],
+      "required": true,
+      "timeoutSec": 120,
+      "failsOnBase": true
+    },
+    {
+      "id": "TESTS",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_uninstall_install_1205.py",
+        "tests"
+      ],
+      "required": true,
+      "timeoutSec": 120,
+      "failsOnBase": true
+    },
+    {
+      "id": "DOCS",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_uninstall_install_1205.py",
+        "docs"
+      ],
+      "required": true,
+      "timeoutSec": 120,
+      "failsOnBase": true
+    },
+    {
+      "id": "SCOPE",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_uninstall_install_1205.py",
+        "scope"
+      ],
+      "required": true,
+      "timeoutSec": 120
+    }
+  ],
+  "expectArtifacts": [],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 10800,
+  "repoRoot": "E:/yuanc",
+  "workbuddyTier": "hard",
+  "steps": [
+    "读 background 列出的文件与验收脚本。",
+    "先写第五节的新测试文件和既有测试的改动,申请 BUILD,看到编译失败作为证红。",
+    "按第三、四节改核心库和界面程序,按第六节改文档。",
+    "BUILD、TEST、T-NEW、T-UI、SHAPE、TESTS、DOCS、SCOPE 全绿后交活;交活说明照第七节写。"
+  ]
+}
