@@ -23,7 +23,7 @@ public static class UninstallPrompt
             using var identity = WindowsIdentity.GetCurrent();
             done = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)
                 ? new InstallerRunner().RunAsync("--uninstall").GetAwaiter().GetResult() == 0
-                : InstallerRunner.ElevateAsync("--uninstall").GetAwaiter().GetResult();
+                : InstallerRunner.ElevateAsync("--uninstall").GetAwaiter().GetResult() == 0;
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
@@ -31,7 +31,7 @@ public static class UninstallPrompt
         }
         if (done)
         {
-            CloseRunningUi();
+            InstalledUi.CloseAll();
             MessageBox.Show(EntryPoints.UninstallDoneText, EntryPoints.DisplayName);
             return 0;
         }
@@ -39,23 +39,4 @@ public static class UninstallPrompt
         return 1;
     }
 
-    // 只关安装目录里的本产品界面；安装目录之外的同名程序一律不动。
-    private static void CloseRunningUi()
-    {
-        var name = Path.GetFileNameWithoutExtension(InstallerRunner.CurrentExecutable);
-        foreach (var process in Process.GetProcessesByName(name))
-        {
-            try
-            {
-                if (process.Id == Environment.ProcessId) continue;
-                if (process.MainModule?.FileName is { } image && CallerIdentity.IsTrusted(image, UpdatePlanner.DefaultAppRoot))
-                    process.Kill();
-            }
-            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException) { }
-            finally
-            {
-                process.Dispose();
-            }
-        }
-    }
 }

@@ -173,7 +173,7 @@ public sealed class UpdateApplier(UpdateStore store, ICommandRunner runner, IUpd
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log.Write("旧版目录暂时无法清理，已保留。"); }
         log.Write("后台更新成功。");
     }
-    private static bool HasLinks(DirectoryInfo directory)
+    internal static bool HasLinks(DirectoryInfo directory)
     {
         if (directory.Attributes.HasFlag(FileAttributes.ReparsePoint)) return true;
         foreach (var item in directory.EnumerateFileSystemInfos())

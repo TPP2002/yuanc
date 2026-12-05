@@ -34,7 +34,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     // 算哈希不占界面线程。
     internal Func<CancellationToken, Task<UiHandoverDecision>> DecideHandoverAsync { get; set; } =
         token => Task.Run(InstallerRunner.HandoverDecision, token);
-    internal Func<string, Task<bool>> ElevateAsync { get; set; } = InstallerRunner.ElevateAsync;
+    internal Func<string, Task<int>> ElevateAsync { get; set; } = InstallerRunner.ElevateAsync;
     /// <summary>入参是要启动的程序完整路径；返回 true 表示那一份已启动、本进程正在退出。</summary>
     public Func<string, bool>? Handover { get; set; }
     private DateTimeOffset? updateInProgressSince;
@@ -280,7 +280,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 Update(snapshot with
                 {
                     Status = "可安装新版本",
-                    Message = $"已装 {decision.InstalledVersion}，这个文件是 {CurrentVersion}。点「安装这个版本」换成新版，需管理员确认一次。"
+                    Message = $"已装 {decision.InstalledVersion}，这个文件是 {CurrentVersion}。安装会先断开连接并卸载旧版（配对和设置保留），装好后再点「连接」，需管理员确认一次。"
                 });
                 return;
             case UiHandoverKind.Reinstall:
@@ -346,9 +346,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (availability is ServiceAvailability.NeedInstall or ServiceAvailability.NeedRepair or ServiceAvailability.NeedUpgrade)
         {
             var action = availability == ServiceAvailability.NeedRepair ? "--repair" : "--install";
-            if (!await ElevateAsync(action))
+            var code = await ElevateAsync(action);
+            if (code != 0)
             {
-                Update(snapshot with { Message = "操作未完成，请重试或联系管理员。" });
+                Update(snapshot with { Message = InstallOutcomeText.For(code) });
                 return;
             }
             await InitializeCoreAsync();

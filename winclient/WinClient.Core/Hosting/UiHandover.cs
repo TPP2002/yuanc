@@ -12,6 +12,9 @@ public sealed record UiHandoverDecision(UiHandoverKind Kind, string? Target = nu
 /// <summary>界面换位的纯判定：只算路径、版本号与文件内容，不起进程、不读注册表。</summary>
 public static class UiHandover
 {
+    public const string InstalledInstanceName = @"Local\YuanC-ShowWindow";
+    public const string SetupInstanceName = @"Local\YuanC-Setup-ShowWindow";
+    public static string SingleInstanceName(string currentExecutable, string appRoot) => ServerIdentity.IsImageUnderRoot(currentExecutable, appRoot) ? InstalledInstanceName : SetupInstanceName;
     private const string ServiceSuffix = " --service";
 
     /// <summary>服务登记的启动命令必须是「半角双引号 + 完整路径 + 半角双引号 + 一个空格 + --service」。</summary>

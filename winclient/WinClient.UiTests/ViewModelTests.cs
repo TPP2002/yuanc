@@ -203,7 +203,7 @@ public class ViewModelTests(UiThreadFixture ui)
             elevated = action;
             status = ServiceControllerStatus.Running;
             decision = new UiHandoverDecision(UiHandoverKind.Handover, target);
-            return Task.FromResult(true);
+            return Task.FromResult(0);
         };
         model.Handover = path => { handed.Add(path); return true; };
         var init = model.InitializeAsync();
@@ -225,7 +225,7 @@ public class ViewModelTests(UiThreadFixture ui)
         var elevated = false;
         model.ServiceStatusProvider = () => ServiceControllerStatus.Running;
         model.DecideHandoverAsync = _ => Task.FromResult(new UiHandoverDecision(UiHandoverKind.Handover, target));
-        model.ElevateAsync = _ => { elevated = true; return Task.FromResult(true); };
+        model.ElevateAsync = _ => { elevated = true; return Task.FromResult(0); };
         model.Handover = path => { handed.Add(path); return true; };
         var init = model.InitializeAsync();
         Assert.True(init.IsCompletedSuccessfully);
@@ -243,7 +243,7 @@ public class ViewModelTests(UiThreadFixture ui)
         var target = Path.GetFullPath("Program Files/YuanC/app/0.1.0/YuanC-Client.exe");
         model.ServiceStatusProvider = () => ServiceControllerStatus.Running;
         model.DecideHandoverAsync = _ => Task.FromResult(new UiHandoverDecision(UiHandoverKind.Handover, target));
-        model.ElevateAsync = _ => Task.FromResult(true);
+        model.ElevateAsync = _ => Task.FromResult(0);
         model.Handover = _ => false;
         var init = model.InitializeAsync();
         Assert.True(init.IsCompletedSuccessfully);
@@ -272,7 +272,7 @@ public class ViewModelTests(UiThreadFixture ui)
         {
             elevated = action;
             decision = new UiHandoverDecision(UiHandoverKind.Handover, target2);
-            return Task.FromResult(true);
+            return Task.FromResult(0);
         };
         model.Handover = path => { handed.Add(path); return true; };
         var init = model.InitializeAsync();
@@ -281,7 +281,7 @@ public class ViewModelTests(UiThreadFixture ui)
         Assert.Equal("安装这个版本", model.Hero.PrimaryLabel);
         Assert.Equal("后台服务 · 可安装新版本", model.ServiceStateText);
         Assert.Contains("已装 0.1.0", model.Message);
-        Assert.EndsWith("点「安装这个版本」换成新版，需管理员确认一次。", model.Message);
+        Assert.EndsWith("安装会先断开连接并卸载旧版（配对和设置保留），装好后再点「连接」，需管理员确认一次。", model.Message);
         Assert.False(model.CanUseConnection);
         Assert.Empty(handed);
         model.ConnectCommand.Execute(null);
@@ -297,7 +297,7 @@ public class ViewModelTests(UiThreadFixture ui)
         var handed = new List<string>();
         model.ServiceStatusProvider = () => null;
         model.DecideHandoverAsync = _ => Task.FromResult(new UiHandoverDecision(UiHandoverKind.Reinstall));
-        model.ElevateAsync = _ => Task.FromResult(false);
+        model.ElevateAsync = _ => Task.FromResult(1);
         model.Handover = path => { handed.Add(path); return true; };
         var init = model.InitializeAsync();
         Assert.True(init.IsCompletedSuccessfully);
@@ -314,7 +314,7 @@ public class ViewModelTests(UiThreadFixture ui)
         var handed = new List<string>();
         model.ServiceStatusProvider = () => ServiceControllerStatus.Running;
         model.DecideHandoverAsync = _ => Task.FromResult(new UiHandoverDecision(UiHandoverKind.Reinstall));
-        model.ElevateAsync = _ => Task.FromResult(true);
+        model.ElevateAsync = _ => Task.FromResult(0);
         model.Handover = path => { handed.Add(path); return true; };
         var init = model.InitializeAsync();
         Assert.True(init.IsCompletedSuccessfully);
@@ -329,11 +329,27 @@ public class ViewModelTests(UiThreadFixture ui)
         var handed = new List<string>();
         model.ServiceStatusProvider = () => ServiceControllerStatus.Stopped;
         model.DecideHandoverAsync = _ => Task.FromResult(new UiHandoverDecision(UiHandoverKind.Stay));
-        model.ElevateAsync = _ => Task.FromResult(true);
+        model.ElevateAsync = _ => Task.FromResult(0);
         model.Handover = path => { handed.Add(path); return true; };
         var init = model.InitializeAsync();
         Assert.True(init.IsCompletedSuccessfully);
         Assert.Equal("修复后台服务", model.Hero.PrimaryLabel);
         Assert.Empty(handed);
+    });
+    [Fact]
+    public void 安装失败时显示退出码对应的原因且不交接() => ui.Invoke(() =>
+    {
+        using var model = new MainViewModel(() => null, () => null);
+        var calls = 0;
+        var handed = false;
+        model.ServiceStatusProvider = () => ServiceControllerStatus.Running;
+        model.DecideHandoverAsync = _ => { calls++; return Task.FromResult(new UiHandoverDecision(UiHandoverKind.Upgrade, "target", "0.1.11")); };
+        model.ElevateAsync = _ => Task.FromResult(24);
+        model.Handover = _ => { handed = true; return true; };
+        model.InitializeAsync().GetAwaiter().GetResult();
+        model.ConnectCommand.Execute(null);
+        Assert.Equal(InstallOutcomeText.For(24), model.Message);
+        Assert.Equal(1, calls);
+        Assert.False(handed);
     });
 }

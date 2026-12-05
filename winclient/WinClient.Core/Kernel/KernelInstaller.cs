@@ -18,6 +18,7 @@ public interface IKernelSource
 
 public sealed class KernelInstaller(IKernelSource source, string? programDataRoot = null) : IKernelInstaller
 {
+    public static string EmbeddedVersion(IKernelSource source) => new KernelInstaller(source).ReadManifest().Version;
     public const string VerificationFailureMessage = "连接内核文件校验失败,请重新安装客户端";
     private readonly object gate = new();
 
