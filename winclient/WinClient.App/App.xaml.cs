@@ -4,6 +4,9 @@ using System.IO;
 using System.Windows;
 using WinClient.App.Presentation;
 using WinClient.App.Themes;
+using WinClient.App.Hosting;
+using WinClient.Core.Hosting;
+using WinClient.Core.Update;
 using Forms = System.Windows.Forms;
 
 namespace WinClient.App;
@@ -12,13 +15,15 @@ public partial class App : Application
 {
     public bool StartInTray { get; init; }
     private EventWaitHandle? showWindow;
+    private string instanceName = UiHandover.InstalledInstanceName;
     private RegisteredWaitHandle? notification;
     private Forms.NotifyIcon? tray;
     private MainWindow? window;
     private readonly Dictionary<TrayIcon, System.Drawing.Icon> trayIcons = [];
     protected override void OnStartup(StartupEventArgs e)
     {
-        showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\YuanC-ShowWindow", out var created);
+        instanceName = UiHandover.SingleInstanceName(InstallerRunner.CurrentExecutable, UpdatePlanner.DefaultAppRoot);
+        showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, instanceName, out var created);
         if (!created)
         {
             showWindow.Set(); Shutdown(); return;
@@ -103,7 +108,7 @@ public partial class App : Application
     // 启动失败：重新占上单实例事件并恢复监听，第二个实例仍能唤起本窗口。
     private bool RestoreSingleInstance()
     {
-        showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\YuanC-ShowWindow", out _);
+        showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, instanceName, out _);
         notification = ThreadPool.RegisterWaitForSingleObject(showWindow, (_, _) =>
         {
             if (!Dispatcher.HasShutdownStarted) Dispatcher.InvokeAsync(ShowWindow);

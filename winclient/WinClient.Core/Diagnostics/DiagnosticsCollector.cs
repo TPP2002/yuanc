@@ -31,7 +31,7 @@ public sealed class DiagnosticsSources
 public static class DiagnosticsCollector
 {
     public const int MaxEncodedBytes = 900 * 1024;
-    public static readonly IReadOnlyList<string> LogNames = ["service.log", "connect.log", "sing-box.log", "update.log", "killswitch-recovery.log"];
+    public static readonly IReadOnlyList<string> LogNames = ["service.log", "connect.log", "sing-box.log", "update.log", "killswitch-recovery.log", "install.log"];
     internal static readonly int[] LineBudgets = [400, 200, 100, 40, 10, 0];
 
     private static readonly JsonSerializerOptions JsonOptions = new()

@@ -5,6 +5,16 @@ namespace WinClient.Tests;
 
 public sealed class UiHandoverTests
 {
+    [Fact]
+    public void InstalledCopyUsesInstalledInstanceName()
+    {
+        Assert.Equal(@"Local\YuanC-ShowWindow", UiHandover.InstalledInstanceName);
+        Assert.Equal(UiHandover.InstalledInstanceName, UiHandover.SingleInstanceName(Installed("0.1.0"), AppRoot));
+    }
+
+    [Fact]
+    public void SetupCopyUsesSetupInstanceName() =>
+        Assert.Equal(UiHandover.SetupInstanceName, UiHandover.SingleInstanceName(Downloaded, AppRoot));
     private static string AppRoot => Path.GetFullPath("Program Files/YuanC/app");
     private static string Installed(string version) => Path.Combine(AppRoot, version, "YuanC-Client.exe");
     private static string Downloaded => Path.GetFullPath("Users/Someone/Downloads/YuanC-Client.exe");

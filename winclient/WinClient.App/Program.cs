@@ -28,6 +28,7 @@ public static class Program
                     return UninstallPrompt.Run();
                 case "--install":
                 case "--uninstall":
+                case "--retire":
                 case "--repair":
                     return new InstallerRunner().RunAsync(role).GetAwaiter().GetResult();
                 case "--leak-check":

@@ -91,23 +91,4 @@ public sealed class SwitchedStartTests
             _ => Task.FromResult<ControlResponse?>(null), Version, () => clock.Now, clock.Delay, cancelled.Token));
     }
 
-    [Theory]
-    [InlineData(false, false, SwitchedStart.NoPreviousMessage)]
-    [InlineData(false, true, SwitchedStart.NoPreviousMessage)]
-    [InlineData(true, true, SwitchedStart.RolledBackMessage)]
-    [InlineData(true, false, SwitchedStart.RollbackNotRunningMessage)]
-    public void FailureMessageSaysWhatHappened(bool available, bool running, string expected)
-    {
-        Assert.Equal(expected, SwitchedStart.FailureMessage(available, running));
-    }
-
-    [Fact]
-    public void MessagesAreTheAgreedTexts()
-    {
-        Assert.Equal("新版本的后台服务未能启动，已改回原来的版本。", SwitchedStart.RolledBackMessage);
-        Assert.Equal("新版本的后台服务未能启动，原来的版本已经不在，没有改回。请重新安装，或联系管理员。", SwitchedStart.NoPreviousMessage);
-        Assert.Equal("新版本的后台服务未能启动，已改回原来的版本，但原来的后台服务也没能启动。请重启电脑，或联系管理员。", SwitchedStart.RollbackNotRunningMessage);
-        Assert.Equal(TimeSpan.FromSeconds(60), SwitchedStart.HealthBudget);
-        Assert.Equal(TimeSpan.FromSeconds(2), SwitchedStart.ProbeInterval);
-    }
 }

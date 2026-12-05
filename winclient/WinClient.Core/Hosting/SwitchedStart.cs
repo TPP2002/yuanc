@@ -5,9 +5,6 @@ namespace WinClient.Core.Hosting;
 /// <summary>覆盖安装换程序之后，判断新后台是不是真的起来了，以及没起来时该报哪一句。</summary>
 public static class SwitchedStart
 {
-    public const string RolledBackMessage = "新版本的后台服务未能启动，已改回原来的版本。";
-    public const string NoPreviousMessage = "新版本的后台服务未能启动，原来的版本已经不在，没有改回。请重新安装，或联系管理员。";
-    public const string RollbackNotRunningMessage = "新版本的后台服务未能启动，已改回原来的版本，但原来的后台服务也没能启动。请重启电脑，或联系管理员。";
     public static readonly TimeSpan HealthBudget = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan ProbeInterval = TimeSpan.FromSeconds(2);
 
@@ -32,10 +29,6 @@ public static class SwitchedStart
         }
         return false;
     }
-
-    /// <summary>previousAvailable：旧程序文件还在、做了改回；previousRunning：改回后旧后台起来了。</summary>
-    public static string FailureMessage(bool previousAvailable, bool previousRunning) =>
-        !previousAvailable ? NoPreviousMessage : previousRunning ? RolledBackMessage : RollbackNotRunningMessage;
 
     private static TimeSpan Shorter(TimeSpan left, TimeSpan right) => left < right ? left : right;
 }
