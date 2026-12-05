@@ -1,0 +1,112 @@
+    private sealed class FakeVpnConflicts : IVpnConflictProbe
+    {
+        public VpnConflict? Conflict { get; set; }
+        public Exception? Error { get; set; }
+        public int Calls { get; private set; }
+        public VpnConflict? Find() { Calls++; if (Error is not null) throw Error; return Conflict; }
+    }
+
+    private static readonly VpnConflict TailscaleExitNode = new("Tailscale", "Tailscale Tunnel");
+    private static readonly VpnConflict OtherVpn = new("wg-office", "WireGuard Tunnel");
+
+    private static ClientController VpnController(List<string> order, Timers timers, FakeVpnConflicts conflicts, IExitProbe? probe = null)
+    {
+        var source = new ScriptedSource(); source.Enqueue(Ok(TestData.Session())); source.Enqueue(Ok(TestData.Session()));
+        var controller = new ClientController(source, new Firewall(order), new Tunnel(order), Path.GetFullPath("fake.exe"),
+            TestData.Device, timers.Delay, exitProbe: probe, vpnConflicts: conflicts) { DelayWithPurposeAsync = timers.Delay };
+        controller.Changed += _ => Interlocked.Increment(ref timers.Published);
+        return controller;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConnectRefusedWhileTailscaleExitNodeHoldsDefaultRoute(bool fromUser)
+    {
+        var order = new List<string>();
+        var conflicts = new FakeVpnConflicts { Conflict = TailscaleExitNode };
+        using var controller = VpnController(order, new Timers(), conflicts);
+        await controller.ConnectAsync(fromUser);
+        Assert.Equal(ConnectionState.Disconnected, controller.Snapshot.State);
+        Assert.False(controller.Snapshot.ProtectionActive);
+        Assert.Equal("Tailscale 开着出口节点，会和本软件互相拦住，连不上澳洲出口，已拒绝连接。请点任务栏右下角的 Tailscale 图标，在「Exit node」里选「None」，再点「连接」。",
+            controller.Snapshot.Message);
+        Assert.Empty(order);
+        Assert.Equal(1, conflicts.Calls);
+        conflicts.Conflict = null;
+        await controller.ConnectAsync(fromUser);
+        Assert.Equal(ConnectionState.Connected, controller.Snapshot.State);
+        Assert.Equal(new[] { "apply", "start" }, order);
+    }
+
+    [Fact]
+    public async Task ConnectRefusedWhileAnotherVpnHoldsDefaultRoute()
+    {
+        var order = new List<string>();
+        using var controller = VpnController(order, new Timers(), new FakeVpnConflicts { Conflict = OtherVpn });
+        await controller.ConnectAsync();
+        Assert.Equal(ConnectionState.Disconnected, controller.Snapshot.State);
+        Assert.Equal("另一个 VPN（网卡「wg-office」）正在接管全部网络，会和本软件互相拦住，连不上澳洲出口，已拒绝连接。请先在那个软件里断开或关掉全局模式，再点「连接」。",
+            controller.Snapshot.Message);
+        Assert.Empty(order);
+    }
+
+    [Fact]
+    public async Task ConnectGoesAheadWhenVpnCheckFails()
+    {
+        var order = new List<string>();
+        using var controller = VpnController(order, new Timers(), new FakeVpnConflicts { Error = new InvalidOperationException("读不到路由表") });
+        await controller.ConnectAsync();
+        Assert.Equal(ConnectionState.Connected, controller.Snapshot.State);
+        Assert.Equal(new[] { "apply", "start" }, order);
+    }
+
+    [Fact]
+    public async Task HeldProtectionReconnectsWithoutVpnCheck()
+    {
+        var order = new List<string>();
+        var conflicts = new FakeVpnConflicts { Conflict = TailscaleExitNode };
+        var firewall = new Firewall(order) { HasPendingState = true };
+        using var controller = new ClientController(new PairingSessionSource(PairingTests.ValidPairing()),
+            firewall, new Tunnel(order), Path.GetFullPath("fake.exe"), TestData.Device, vpnConflicts: conflicts);
+        await controller.InitializeAsync(autoConnect: false, keepProtection: true);
+        Assert.Equal(ConnectionState.Connected, controller.Snapshot.State);
+        Assert.True(controller.Snapshot.ProtectionActive);
+        Assert.Equal(new[] { "apply", "start" }, order);
+        Assert.Equal(0, conflicts.Calls);
+    }
+
+    [Fact]
+    public async Task UnverifiableExitNamesTheOtherVpnAndRestoresWhenVerified()
+    {
+        var order = new List<string>();
+        var timers = new Timers();
+        var conflicts = new FakeVpnConflicts();
+        var node = IPAddress.Parse(TestData.Node().Host);
+        var probe = new ScriptedProbe(Enumerable.Repeat<IPAddress?>(null, 10).Append(node)
+            .Concat(Enumerable.Repeat<IPAddress?>(null, 5)).Append(node).ToArray());
+        using var controller = VpnController(order, timers, conflicts, probe);
+        await controller.ConnectAsync();
+        Assert.Equal(ConnectionState.Connected, controller.Snapshot.State);
+        conflicts.Conflict = TailscaleExitNode;
+        await CompleteUnverifiableRound(controller, timers, TimeSpan.FromSeconds(3));
+        Assert.Equal("连不到澳洲出口：Tailscale 开着出口节点，和本软件互相拦住了，现在可能上不了网。请点任务栏右下角的 Tailscale 图标，在「Exit node」里选「None」，关掉后会自己恢复；也可以点「断开」恢复原来的网络。",
+            controller.Snapshot.Message);
+        Assert.Equal(ConnectionState.Connected, controller.Snapshot.State);
+        Assert.True(controller.Snapshot.ProtectionActive);
+        Assert.DoesNotContain("stop", order);
+        Assert.DoesNotContain("remove", order);
+        conflicts.Conflict = OtherVpn;
+        await CompleteUnverifiableRound(controller, timers, TimeSpan.FromMinutes(1));
+        Assert.Equal("连不到澳洲出口：另一个 VPN（网卡「wg-office」）正在接管全部网络，和本软件互相拦住了，现在可能上不了网。请在那个软件里断开或关掉全局模式，关掉后会自己恢复；也可以点「断开」恢复原来的网络。",
+            controller.Snapshot.Message);
+        await FireAndPublish(controller, timers, "出口核验", TimeSpan.FromMinutes(1));
+        Assert.Equal("已核验", controller.Snapshot.ExitStatus);
+        Assert.Equal("虚拟网卡已就绪。", controller.Snapshot.Message);
+        conflicts.Error = new InvalidOperationException("读不到路由表");
+        await CompleteUnverifiableRound(controller, timers, TimeSpan.FromMinutes(5));
+        Assert.Equal(ClientController.AuthUnverifiableHint, controller.Snapshot.Message);
+        await FireAndPublish(controller, timers, "出口核验", TimeSpan.FromMinutes(1));
+        Assert.Equal("虚拟网卡已就绪。", controller.Snapshot.Message);
+    }
+

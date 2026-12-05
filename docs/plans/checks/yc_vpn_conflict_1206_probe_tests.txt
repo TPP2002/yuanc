@@ -1,0 +1,80 @@
+using WinClient.Core.Firewall;
+using WinClient.Core.Network;
+using Xunit;
+
+namespace WinClient.Tests;
+
+public sealed class VpnConflictProbeTests
+{
+    private static RouteAdapter Route(byte prefix, byte firstOctet, int index, int type, string alias, string description, bool up = true)
+        => new(prefix, firstOctet, index, type, up, alias, description);
+
+    // 朋友电脑 12-05 诊断里的两条默认路由:Tailscale 出口节点和家里的无线网卡。
+    private static readonly RouteAdapter Wlan = Route(0, 0, 12, 71, "WLAN", "Killer(R) Wi-Fi 6 AX1650x 160MHz Wireless Network Adapter (200NGW)");
+
+    [Fact]
+    public void FriendsTailscaleExitNodeIsFound()
+    {
+        var found = VpnConflictProbe.Pick([Route(0, 0, 46, 53, "Tailscale", "Tailscale Tunnel"), Wlan]);
+        Assert.NotNull(found);
+        Assert.Equal("Tailscale", found.Alias);
+        Assert.Equal("Tailscale Tunnel", found.Description);
+        Assert.True(found.IsTailscale);
+    }
+
+    [Fact]
+    public void PhysicalDefaultRouteAloneIsNoConflict()
+        => Assert.Null(VpnConflictProbe.Pick([Wlan, Route(0, 0, 8, 6, "以太网 6", "VirtualBox Host-Only Ethernet Adapter")]));
+
+    [Fact]
+    public void OwnTunnelAdapterIsIgnored()
+        => Assert.Null(VpnConflictProbe.Pick([Route(0, 0, 30, 53, KillSwitchPlanner.TunAlias, "sing-tun Tunnel"), Wlan]));
+
+    [Fact]
+    public void AdapterThatIsNotUpIsIgnored()
+        => Assert.Null(VpnConflictProbe.Pick([Route(0, 0, 46, 53, "Tailscale", "Tailscale Tunnel", up: false), Wlan]));
+
+    [Fact]
+    public void BothHalfRoutesOnVirtualAdapterCountAsTakeover()
+    {
+        var found = VpnConflictProbe.Pick([Route(1, 0, 20, 53, "wg-office", "WireGuard Tunnel"),
+            Route(1, 128, 20, 53, "wg-office", "WireGuard Tunnel"), Wlan]);
+        Assert.NotNull(found);
+        Assert.Equal("wg-office", found.Alias);
+        Assert.False(found.IsTailscale);
+    }
+
+    [Fact]
+    public void OneHalfRouteIsNotTakeover()
+        => Assert.Null(VpnConflictProbe.Pick([Route(1, 0, 20, 53, "wg-office", "WireGuard Tunnel"), Wlan]));
+
+    [Fact]
+    public void HalvesOnDifferentAdaptersAreNotTakeover()
+        => Assert.Null(VpnConflictProbe.Pick([Route(1, 0, 20, 53, "a", "A"), Route(1, 128, 21, 53, "b", "B"), Wlan]));
+
+    [Fact]
+    public void TapWindowsAdapterWithDefaultRouteIsFound()
+    {
+        var found = VpnConflictProbe.Pick([Route(0, 0, 17, 6, "以太网 2", "Netease UU TAP-Win32 Adapter V9.21"), Wlan]);
+        Assert.NotNull(found);
+        Assert.Equal("以太网 2", found.Alias);
+        Assert.False(found.IsTailscale);
+    }
+
+    [Fact]
+    public void TailscaleIsRecognisedByDescriptionToo()
+        => Assert.True(new VpnConflict("以太网 9", "Tailscale Tunnel").IsTailscale);
+
+    [Fact]
+    public void LowestInterfaceIndexWinsWhenSeveral()
+        => Assert.Equal("b", VpnConflictProbe.Pick([Route(0, 0, 40, 53, "a", "A"), Route(0, 0, 30, 53, "b", "B")])!.Alias);
+
+    [Fact]
+    public void ReadingTheRealRouteTableDoesNotThrow()
+    {
+        var rows = VpnConflictProbe.ReadSystem();
+        Assert.All(rows, row => Assert.True(row.PrefixLength <= 1));
+        _ = VpnConflictProbe.Pick(rows);
+        _ = new SystemVpnConflictProbe().Find();
+    }
+}

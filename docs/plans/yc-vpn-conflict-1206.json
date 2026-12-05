@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "taskId": "WINCLIENT-VPN-CONFLICT-1206",
+  "slug": "yc-vpn-conflict-1206",
+  "title": "电脑上另一个 VPN 接管了全部网络时,连接前点名拒绝,连着时出口核验不通的提示点名它",
+  "goal": "一、要解决什么\n\n卡:WINCLIENT-VPN-CONFLICT-1206。\n\n负责人朋友的电脑开着 Tailscale 的出口节点(诊断里 IPv4 和 IPv6 默认路由都挂在名为 Tailscale 的网卡上)。Tailscale 开出口节点时会用系统过滤层把不走它的流量全部拦掉,只放行它自己的程序和它的虚拟网卡;本产品的断网保护又会拦住 Tailscale 的程序。两边互相拦住:本产品的连接内核出不去,界面显示已连接,出口核验一直不通,用户只看到「连不到澳洲出口」,不知道要关 Tailscale。别的全局 VPN(WireGuard 全局、别的代理软件的虚拟网卡、TAP 网卡全局)同理。\n\n改法:\n1. 新文件 VpnConflictProbe.cs:读 IPv4 路由表,找出本产品隧道网卡以外、在线、网卡类型 53(虚拟网卡)或描述里带 TAP-Win 的网卡上,有 0.0.0.0/0 路由,或同时有 0.0.0.0/1 和 128.0.0.0/1 两条路由的,就是另一个 VPN 接管了全部网络。\n2. ClientController:没持有断网保护(protection 为假且没有恢复记录)时,连接前先查;查到就不连,提示点名(Tailscale 给出关出口节点的做法),什么都不套。查的时候出错就当没查到,照常连接。已持有保护时不查,照旧连接。\n3. ClientController:连着时出口核验一轮都不通、要挂「连不到澳洲出口」提示时,先查一次;查到就换成点名的那句,查不到照旧用原来那句。之后核验通过,点名那句和原来那句一样撤下、换回挂提示之前的话。\n4. ClientRuntime:把真的检查装进控制器。\n\n二、新文件 winclient/WinClient.Core/Network/VpnConflictProbe.cs(整个文件照抄)\n\n下面是全部代码,一句一行,照抄,不拆行、不合并、不改名字、不加别的代码。缩进随意;空行随意加;注释随意加,但要单独占一行、以 // 开头。\n\nusing System.Net.NetworkInformation;\nusing System.Runtime.InteropServices;\nusing WinClient.Core.Firewall;\nnamespace WinClient.Core.Network;\npublic sealed record RouteAdapter(byte PrefixLength, byte FirstOctet, int InterfaceIndex, int Type, bool Up, string Alias, string Description);\npublic sealed record VpnConflict(string Alias, string Description)\n{\npublic bool IsTailscale => Alias.Contains(\"Tailscale\", StringComparison.OrdinalIgnoreCase)\n|| Description.Contains(\"Tailscale\", StringComparison.OrdinalIgnoreCase);\n}\npublic interface IVpnConflictProbe\n{\nVpnConflict? Find();\n}\npublic sealed class SystemVpnConflictProbe : IVpnConflictProbe\n{\npublic VpnConflict? Find() => VpnConflictProbe.Pick(VpnConflictProbe.ReadSystem());\n}\npublic static class VpnConflictProbe\n{\npublic const int PropVirtual = 53;\nprivate const ushort AfInet = 2;\npublic static VpnConflict? Pick(IEnumerable<RouteAdapter> routes)\n{\nforeach (var adapter in routes.Where(Suspect).GroupBy(route => route.InterfaceIndex).OrderBy(group => group.Key))\n{\nvar whole = adapter.Any(route => route.PrefixLength == 0);\nvar halves = adapter.Any(route => route.PrefixLength == 1 && route.FirstOctet == 0)\n&& adapter.Any(route => route.PrefixLength == 1 && route.FirstOctet == 128);\nif (whole || halves) return new(adapter.First().Alias, adapter.First().Description);\n}\nreturn null;\n}\nprivate static bool Suspect(RouteAdapter route) => route.Up\n&& !string.Equals(route.Alias, KillSwitchPlanner.TunAlias, StringComparison.OrdinalIgnoreCase)\n&& (route.Type == PropVirtual || route.Description.Contains(\"TAP-Win\", StringComparison.OrdinalIgnoreCase));\npublic static IReadOnlyList<RouteAdapter> ReadSystem()\n{\nif (!OperatingSystem.IsWindows()) return [];\nvar adapters = new Dictionary<int, NetworkInterface>();\ntry\n{\nforeach (var nic in NetworkInterface.GetAllNetworkInterfaces())\n{\ntry { adapters[nic.GetIPProperties().GetIPv4Properties().Index] = nic; }\ncatch (Exception) { }\n}\n}\ncatch (Exception) { return []; }\nIntPtr table = IntPtr.Zero;\ntry\n{\nif (GetIpForwardTable2(AfInet, out table) != 0 || table == IntPtr.Zero) return [];\nvar count = Marshal.ReadInt32(table);\nvar offset = Marshal.OffsetOf<ForwardTable>(nameof(ForwardTable.First)).ToInt32();\nvar size = Marshal.SizeOf<ForwardRow>();\nvar result = new List<RouteAdapter>();\nfor (var i = 0; i < count; i++)\n{\nvar row = Marshal.PtrToStructure<ForwardRow>(IntPtr.Add(table, checked(offset + i * size)));\nif (row.DestinationPrefix.Address.Family != AfInet || row.DestinationPrefix.Length > 1) continue;\nif (!adapters.TryGetValue(checked((int)row.InterfaceIndex), out var nic)) continue;\nresult.Add(new(row.DestinationPrefix.Length, (byte)(row.DestinationPrefix.Address.Ipv4 & 0xFF), checked((int)row.InterfaceIndex),\n(int)nic.NetworkInterfaceType, nic.OperationalStatus == OperationalStatus.Up, nic.Name, nic.Description));\n}\nreturn result;\n}\ncatch (Exception) { return []; }\nfinally { if (table != IntPtr.Zero) FreeMibTable(table); }\n}\n[DllImport(\"iphlpapi.dll\", ExactSpelling = true)]\nprivate static extern uint GetIpForwardTable2(ushort family, out IntPtr table);\n[DllImport(\"iphlpapi.dll\", ExactSpelling = true)]\nprivate static extern void FreeMibTable(IntPtr table);\n[StructLayout(LayoutKind.Explicit, Size = 28)]\nprivate struct SocketAddress\n{\n[FieldOffset(0)] public ushort Family;\n[FieldOffset(4)] public uint Ipv4;\n}\n[StructLayout(LayoutKind.Sequential)]\nprivate struct AddressPrefix\n{\npublic SocketAddress Address;\npublic byte Length;\n}\n[StructLayout(LayoutKind.Sequential)]\nprivate struct ForwardRow\n{\npublic ulong InterfaceLuid;\npublic uint InterfaceIndex;\npublic AddressPrefix DestinationPrefix;\npublic SocketAddress NextHop;\npublic byte SitePrefixLength;\npublic uint ValidLifetime, PreferredLifetime, Metric, Protocol;\npublic byte Loopback, AutoconfigureAddress, Publish, Immortal;\npublic uint Age, Origin;\n}\n[StructLayout(LayoutKind.Sequential)]\nprivate struct ForwardTable\n{\npublic uint Count;\npublic ForwardRow First;\n}\n}\n\n三、改 winclient/WinClient.Core/Client/ClientController.cs(只改下面九处)\n\n同样一句一行照抄;下面的「找到」都按去掉行首缩进后的文字找。\n\na) 两个构造函数的最后一个参数(这一行在文件里出现两次,两处都改):找到这几行\nIAddressChangeSource? addressChanges = null, ITunnelHealthProbe? tunnelHealth = null, ChildProgramGuard? children = null)\n整段换成\nIAddressChangeSource? addressChanges = null, ITunnelHealthProbe? tunnelHealth = null, ChildProgramGuard? children = null,\nIVpnConflictProbe? vpnConflicts = null)\n\nb) 第一个构造函数转给第二个构造函数:找到这几行\naddressChanges: addressChanges, tunnelHealth: tunnelHealth, children: children) { }\n整段换成\naddressChanges: addressChanges, tunnelHealth: tunnelHealth, children: children, vpnConflicts: vpnConflicts) { }\n\nc) 字段:找到这一行\nprivate readonly ITunnelHealthProbe? tunnelHealth;\n在它后面加上(不含第一行,第一行就是原来那行):\nprivate readonly ITunnelHealthProbe? tunnelHealth;\nprivate readonly IVpnConflictProbe? vpnConflicts;\nprivate string? conflictHint;\n\nd) 构造函数里保存:找到这一行\nthis.tunnelHealth = tunnelHealth;\n在它后面加上(不含第一行,第一行就是原来那行):\nthis.tunnelHealth = tunnelHealth;\nthis.vpnConflicts = vpnConflicts;\n\ne) 两句提示:找到这一行\ninternal const string AuthUnverifiableHint = \"连不到澳洲出口，现在可能上不了网。可以点「断开」恢复原来的网络，或联系管理员。\";\n在它后面加上(不含第一行,第一行就是原来那行):\ninternal const string AuthUnverifiableHint = \"连不到澳洲出口，现在可能上不了网。可以点「断开」恢复原来的网络，或联系管理员。\";\ninternal static string VpnConflictRefusal(VpnConflict conflict) => conflict.IsTailscale\n? \"Tailscale 开着出口节点，会和本软件互相拦住，连不上澳洲出口，已拒绝连接。请点任务栏右下角的 Tailscale 图标，在「Exit node」里选「None」，再点「连接」。\"\n: \"另一个 VPN（网卡「\" + conflict.Alias + \"」）正在接管全部网络，会和本软件互相拦住，连不上澳洲出口，已拒绝连接。请先在那个软件里断开或关掉全局模式，再点「连接」。\";\ninternal static string VpnConflictHint(VpnConflict conflict) => conflict.IsTailscale\n? \"连不到澳洲出口：Tailscale 开着出口节点，和本软件互相拦住了，现在可能上不了网。请点任务栏右下角的 Tailscale 图标，在「Exit node」里选「None」，关掉后会自己恢复；也可以点「断开」恢复原来的网络。\"\n: \"连不到澳洲出口：另一个 VPN（网卡「\" + conflict.Alias + \"」）正在接管全部网络，和本软件互相拦住了，现在可能上不了网。请在那个软件里断开或关掉全局模式，关掉后会自己恢复；也可以点「断开」恢复原来的网络。\";\n\nf) 连接前查别的 VPN:找到这一行\nif (fromUser && ShouldWarnBrowsers(\"连接\", checkApplied: false))\n在它前面加上(不含最后一行,最后一行就是原来那行):\nif (vpnConflicts is not null && !protection && !firewall.HasPendingState)\n{\nVpnConflict? conflict = null;\ntry { conflict = vpnConflicts.Find(); }\ncatch (Exception ex) when (IsOperational(ex)) { WriteJournal(\"连接前没查成别的 VPN：\" + ConnectJournal.Describe(ex)); }\nif (conflict is not null)\n{\nmessage = VpnConflictRefusal(conflict);\nWriteJournal(\"连接未开始：另一个 VPN 接管了全部网络（网卡 \" + conflict.Alias + \"）\");\nreturn;\n}\n}\nif (fromUser && ShouldWarnBrowsers(\"连接\", checkApplied: false))\n\ng) 出口核验通过时撤下提示:找到这几行\nif (message == PairingUnverifiableHint || message == AuthUnverifiableHint)\nmessage = string.IsNullOrEmpty(messageBeforeUnverifiableHint) ? \"虚拟网卡已就绪。\" : messageBeforeUnverifiableHint;\nmessageBeforeUnverifiableHint = null;\n整段换成\nif (ShowingUnverifiableHint)\nmessage = string.IsNullOrEmpty(messageBeforeUnverifiableHint) ? \"虚拟网卡已就绪。\" : messageBeforeUnverifiableHint;\nmessageBeforeUnverifiableHint = null;\nconflictHint = null;\n\nh) 出口核验不了时挂提示:找到这几行\nif (unverifiableRounds >= UnverifiableHintRounds && machine.State == ConnectionState.Connected &&\nmessage != PairingUnverifiableHint && message != AuthUnverifiableHint)\n{\nmessageBeforeUnverifiableHint = message;\nmessage = sessionSource is PairingSessionSource ? PairingUnverifiableHint : AuthUnverifiableHint;\n}\n整段换成\nif (unverifiableRounds >= UnverifiableHintRounds && machine.State == ConnectionState.Connected)\n{\nif (!ShowingUnverifiableHint) messageBeforeUnverifiableHint = message;\nmessage = UnverifiableHint();\n}\n\ni) 两个新成员:找到这一行\nprivate async Task CheckEnvironmentAsync(ExitProbeResult? exit)\n在它前面加上(不含最后一行,最后一行就是原来那行):\nprivate bool ShowingUnverifiableHint => message == PairingUnverifiableHint || message == AuthUnverifiableHint\n|| (conflictHint is not null && message == conflictHint);\nprivate string UnverifiableHint()\n{\nVpnConflict? conflict = null;\ntry { conflict = vpnConflicts?.Find(); }\ncatch (Exception ex) when (IsOperational(ex)) { }\nif (conflict is null) return sessionSource is PairingSessionSource ? PairingUnverifiableHint : AuthUnverifiableHint;\nWriteJournal(\"出口核验：另一个 VPN 接管了全部网络（网卡 \" + conflict.Alias + \"）\");\nreturn conflictHint = VpnConflictHint(conflict);\n}\nprivate async Task CheckEnvironmentAsync(ExitProbeResult? exit)\n\n四、改 winclient/WinClient.Core/Client/ClientRuntime.cs(只改一处)\n\n找到这一行\nbrowserProbe: new SystemBrowserProcessProbe(),\n在它后面加一行\nvpnConflicts: new SystemVpnConflictProbe(),\n\n五、帮你看懂\n\n- 路由表读法和 winclient/WinClient.Core/Network/DefaultRouteBinding.cs 里一样,结构体照它抄了一份,不要去改 DefaultRouteBinding。\n- 网卡类型、名字、描述、在线与否从 NetworkInterface 取;它在 Windows 上把系统网卡类型原样转成 NetworkInterfaceType,虚拟网卡(wintun、WireGuard、Tailscale)是 53。\n- 0.0.0.0/1 和 128.0.0.0/1 两条路由的目的地址只差第一个字节,所以 RouteAdapter 只记第一个字节。地址在内存里按网络字节序放,读成 uint 后最低一个字节就是第一个字节。\n- 本产品自己的隧道网卡名是 KillSwitchPlanner.TunAlias(YuanC-TUN),要排除。\n- ShowingUnverifiableHint 原来只认两句固定提示;现在多认一句「点名另一个 VPN」的提示,它的文字存在 conflictHint 里。核验通过就把 conflictHint 清掉。\n- 连接前那段检查放在「浏览器正在运行」提醒之前、公网 IPv4 网卡检查之后;return 之后 finally 照常记日志、发快照、放锁,和上面几个「连接未开始」一样。\n\n六、测试文件:用命令写出,不许手改\n\n测试正本有两份:docs/plans/checks/yc_vpn_conflict_1206_probe_tests.txt(新文件 winclient/WinClient.Tests/VpnConflictProbeTests.cs),docs/plans/checks/yc_vpn_conflict_1206_controller_tests.txt(原样插进 winclient/WinClient.Tests/ControllerTests.cs,放在 CompleteUnverifiableRound 那个方法前面)。单独执行这一条命令写出:\n\npython docs/plans/checks/yc_vpn_conflict_1206.py write-tests\n\n新测试在改动前的代码上编译不过(VpnConflictProbe、vpnConflicts 参数都还不存在),这就是证红。新测试:朋友电脑那两条路由认得出 Tailscale;只有物理网卡、本产品隧道网卡、不在线的网卡、只有半条路由、两条半路由不在同一张网卡,都不算;TAP 网卡算;读真路由表不抛异常;控制器连接前查到 Tailscale 或别的 VPN 就拒绝且什么都不套,查出错照常连,持有保护时不查;连着时出口核验不通,提示依次点名 Tailscale、别的 VPN,核验通过撤下,查出错用原来那句。\n\n七、检查脚本核什么(docs/plans/checks/yc_vpn_conflict_1206.py,只读)\n\nSHAPE:三个产品文件去掉每行首尾空白、空行和 // 开头的注释行之后,新文件必须正好等于二,另两个必须正好等于「改动前的文件照三、四改完」。不通过时它写出是哪个文件、第几个代码行应为什么、现在是什么,照着改。\nTESTS:两个测试文件和正本对得上(行尾空白、换行符不算)。\nSCOPE:相对主干只许改动或新增这五个文件:VpnConflictProbe.cs、ClientController.cs、ClientRuntime.cs、VpnConflictProbeTests.cs、ControllerTests.cs。\n\n八、做的时候守这几条\n\n- 只动上面五个文件。发现非改别的文件不可,交 blocked 写清是哪一个、为什么。\n- 测试文件只用六里的命令写出,不手改一个字;某条测试你认为写错了,交 blocked 写成结构化岔路(哪条、现象、你的判断),不改测试。\n- 不放宽、不删、不跳过任何现有断言;不改别的测试文件。\n- 不新增启动进程的代码;不改文档、不改版本号、不打包。\n- 验收命令单独一条执行,不要拼 cd &&、管道或重定向。\n- 次序:先执行六里的命令写出测试文件,申请 BUILD 看到编译失败作为证红;再照二、三、四改产品文件;之后按 BUILD → TEST → T-NEW → SHAPE → TESTS → SCOPE 跑。\n- 照契约写编译不过、测试不过,或 SHAPE 说「改动前的样子和契约对不上」时,交 blocked 写成结构化岔路,不自己改契约里定稿的代码。\n\n九、交活说明要写\n\n- 每个文件改了什么(一两句)。\n- 和契约写法不一样的地方、为什么(没有就写没有)。\n- 没做、没验的:真机和虚拟机上没测(派单方在虚拟机上用一个假的全局 VPN 网卡复测)。\n",
+  "background": "项目:Windows 客户端(.NET 9、C# 13),核心库 winclient/WinClient.Core,单元测试 winclient/WinClient.Tests(xUnit)。\n\n开工先读:\n- winclient/WinClient.Core/Network/DefaultRouteBinding.cs(路由表读法,只读)\n- winclient/WinClient.Core/Client/ClientController.cs:构造函数、ConnectAsync、CheckExitAsync 三段\n- winclient/WinClient.Core/Client/ClientRuntime.cs 里 new ClientController 那一段\n- docs/plans/checks/yc_vpn_conflict_1206_probe_tests.txt、docs/plans/checks/yc_vpn_conflict_1206_controller_tests.txt(测试正本,只读)\n- docs/plans/checks/yc_vpn_conflict_1206.py(验收脚本,只读)\n\n项目红线(任何任务都生效):只动本项目自己的服务、路由、防火墙规则(本单只读路由表,不改任何系统设置,不碰别的软件);凭据不入库、不入日志;隧道断了不静默回落;安装更新幂等可回退;真机没测的不标通过;Windows 上拉起的子进程一律隐藏窗口(本单不新增启动进程的写法)。\n\n本仓跑法:dotnet 9.0.102;构建前会自动取两个第三方件(工位的 winclient/third_party/cache/ 里已备好压缩包时不联网)。验收命令由派单器在工位里跑。工位里不许装依赖;缺依赖停下交 blocked。\n\n卡面:看板 yuanc 项目 WINCLIENT-VPN-CONFLICT-1206。",
+  "baseRef": "origin/main",
+  "nonGoals": [
+    "不改断网保护(防火墙脚本、过滤层、兜底路由)和连接内核的配置",
+    "不去关、不去改 Tailscale 或别的软件的任何设置",
+    "不改文档,不做真机实测,不打发布包,不改版本号"
+  ],
+  "allowedPaths": [
+    "winclient/WinClient.Core/Network/VpnConflictProbe.cs",
+    "winclient/WinClient.Core/Client/ClientController.cs",
+    "winclient/WinClient.Core/Client/ClientRuntime.cs",
+    "winclient/WinClient.Tests/VpnConflictProbeTests.cs",
+    "winclient/WinClient.Tests/ControllerTests.cs"
+  ],
+  "forbiddenPaths": [
+    ".codex/**",
+    ".github/**",
+    ".gitignore",
+    "pyproject.toml",
+    "authserver/**",
+    "node/**",
+    "android/**",
+    "scripts/**",
+    "docs/**",
+    "winclient/*.sln",
+    "winclient/Directory.Build.props",
+    "winclient/third_party/**",
+    "winclient/WinClient.App/**",
+    "winclient/WinClient.UiTests/**",
+    "winclient/WinClient.Core/WinClient.Core.csproj",
+    "winclient/WinClient.Core/Firewall/**",
+    "winclient/WinClient.Core/Network/DefaultRouteBinding.cs",
+    "winclient/WinClient.Tests/WinClient.Tests.csproj"
+  ],
+  "acceptance": [
+    {
+      "id": "BUILD",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "build",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--nologo"
+      ],
+      "required": true,
+      "timeoutSec": 1200
+    },
+    {
+      "id": "TEST",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.sln",
+        "-c",
+        "Release",
+        "--no-build",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName!~RenderTests"
+      ],
+      "required": true,
+      "timeoutSec": 1800
+    },
+    {
+      "id": "T-NEW",
+      "kind": "command",
+      "argv": [
+        "dotnet",
+        "test",
+        "winclient/WinClient.Tests/WinClient.Tests.csproj",
+        "-c",
+        "Release",
+        "--nologo",
+        "--filter",
+        "FullyQualifiedName~VpnConflictProbeTests|FullyQualifiedName~ControllerTests"
+      ],
+      "required": true,
+      "timeoutSec": 1200,
+      "note": "新测试类 VpnConflictProbeTests 十一条、ControllerTests 里新加的五个测试方法全部真跑到并通过。"
+    },
+    {
+      "id": "SHAPE",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_vpn_conflict_1206.py",
+        "shape"
+      ],
+      "required": true,
+      "timeoutSec": 120,
+      "failsOnBase": true
+    },
+    {
+      "id": "TESTS",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_vpn_conflict_1206.py",
+        "tests"
+      ],
+      "required": true,
+      "timeoutSec": 120,
+      "failsOnBase": true
+    },
+    {
+      "id": "SCOPE",
+      "kind": "command",
+      "argv": [
+        "python",
+        "docs/plans/checks/yc_vpn_conflict_1206.py",
+        "scope"
+      ],
+      "required": true,
+      "timeoutSec": 120
+    }
+  ],
+  "expectArtifacts": [],
+  "sandbox": "workspace-write",
+  "cwd": null,
+  "worktree": true,
+  "timeoutSec": 7200,
+  "repoRoot": "E:/yuanc",
+  "steps": [
+    "读 background 列出的文件与检查脚本。",
+    "执行 goal 六里的命令写出测试文件;申请 BUILD,看到编译失败作为证红。",
+    "照 goal 二、三、四改三个产品文件。",
+    "BUILD、TEST、T-NEW、SHAPE、TESTS、SCOPE 全绿后交活;交活说明照 goal 九的要求写。"
+  ]
+}
