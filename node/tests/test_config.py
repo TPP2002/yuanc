@@ -115,7 +115,7 @@ def test_proxy_defaults():
     for name, value in (("hy2_server_name", "exitnode"), ("binary", "/usr/bin/sing-box")):
         text = text.replace(f'{name} = "{value}"\n', "")
     proxy = load("/config", FakeRunner(files={"/config": text})).proxy
-    assert proxy.sni == proxy.handshake_server == "www.abc.net.au"
+    assert proxy.sni == proxy.handshake_server == "www.commbank.com.au"
     assert proxy.hy2_server_name == "exitnode"
     assert proxy.binary == "/opt/exitnode/current/bin/sing-box"
 
@@ -130,13 +130,13 @@ def test_camouflage_target_is_required_without_default(field):
 
 def test_camouflage_target_must_match():
     text = EXAMPLE.read_text(encoding="utf-8").replace(
-        'handshake_server = "www.abc.net.au"', 'handshake_server = "www.example.com.au"')
+        'handshake_server = "www.commbank.com.au"', 'handshake_server = "www.example.com.au"')
     with pytest.raises(ConfigError, match="必须与 proxy.sni 相同"):
         load("/config", FakeRunner(files={"/config": text}))
 
 
 def test_camouflage_target_accepts_matching_non_microsoft_name():
-    text = EXAMPLE.read_text(encoding="utf-8").replace("www.abc.net.au", "www.example.com.au")
+    text = EXAMPLE.read_text(encoding="utf-8").replace("www.commbank.com.au", "www.example.com.au")
     proxy = load("/config", FakeRunner(files={"/config": text})).proxy
     assert proxy.sni == proxy.handshake_server == "www.example.com.au"
 

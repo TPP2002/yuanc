@@ -20,9 +20,9 @@ probe_targets = ["1.1.1.1", "8.8.8.8"]
 [proxy]
 reality_port = 443
 hy2_port = 24443
-# 两项必须相同;示例给的是澳洲本地大站,装机前由维护人员实测该站支持 TLS 1.3 与 HTTP/2 后确认或更换;不要用微软等与澳洲家庭宽带不相称的站点
-sni = "www.abc.net.au"
-handshake_server = "www.abc.net.au"
+# 两项必须相同;示例给的是澳洲本地大站,装机前由维护人员实测该站支持 TLS 1.3 与 HTTP/2,并从国内实测用这个名字握手不被重置,两样都过才确认或更换;www.abc.net.au 在国内被墙,不能用;不要用微软等与澳洲家庭宽带不相称的站点
+sni = "www.commbank.com.au"
+handshake_server = "www.commbank.com.au"
 hy2_server_name = "exitnode"
 # 内核路径不用填：默认用版本目录里的内核（/opt/exitnode/current/bin/sing-box），跟着更新和回退一起换。
 # 只有要固定用别处的内核时才加一行 binary = "/绝对路径"；加了以后更新器不会更新它。
