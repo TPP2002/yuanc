@@ -93,7 +93,8 @@ public sealed class ClientRuntime : IClientFacade, IDisposable
                 return new AuthServerSessionSource(new AuthApiClient(http, log), new DpapiCredentialStore(ClientSettings.ProductName, root: storeRoot, scope: scope));
             }, log);
             var program = settings?.SingBoxPath ?? installer.Ensure();
-            var transport = new TunnelTransport(new SingBoxProcessManager(program, ClientSettings.ProductName, logger: log)) { KernelLog = testBuild };
+            var transport = new TunnelTransport(new SingBoxProcessManager(program, ClientSettings.ProductName, logger: log),
+                firewallServiceRunning: KernelStack.FirewallServiceRunning) { KernelLog = testBuild };
             var nic = new NicGuard(Path.Combine(ClientSettings.DataDirectory, "run"), new SystemAdapterProbe());
             var controller = new ClientController(source, GuardFor(firewall, testBuild),
                 transport, program, new DeviceInfo { Platform = "windows", Name = Environment.MachineName, Fingerprint = ClientSettings.GetDeviceFingerprint(storeRoot, scope) },
