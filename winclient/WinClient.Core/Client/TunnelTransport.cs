@@ -24,6 +24,7 @@ public sealed class TunnelTransport : ITunnelTransport
     private readonly SingBoxProcessManager manager;
     private readonly Func<bool> ready;
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
+    private readonly Func<bool>? firewallServiceRunning;
     private bool exited;
     private KernelStatusEndpoint? statusEndpoint;
     private ReachTarget? mainTarget;
@@ -35,12 +36,13 @@ public sealed class TunnelTransport : ITunnelTransport
     public bool KernelLog { get; init; }
     public event EventHandler? TunnelDown;
     public TunnelTransport(SingBoxProcessManager manager, Func<bool>? readyProbe = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, Func<bool>? firewallServiceRunning = null)
     {
         this.manager = manager;
         ready = readyProbe ?? (() => NetworkInterface.GetAllNetworkInterfaces().Any(i =>
             i.Name == KillSwitchPlanner.TunAlias && i.OperationalStatus == OperationalStatus.Up));
         this.delay = delay ?? Task.Delay;
+        this.firewallServiceRunning = firewallServiceRunning;
         manager.TunnelDown += (_, _) =>
         {
             Volatile.Write(ref exited, true);
@@ -78,7 +80,8 @@ public sealed class TunnelTransport : ITunnelTransport
             Volatile.Write(ref mainTarget, ReachProbe.MainTargetFrom(configuration));
         }
         Volatile.Write(ref statusEndpoint, status);
-        manager.Start(RenderConfiguration(configuration, KernelLog, status));
+        var stack = firewallServiceRunning is null ? null : KernelStack.Pick(firewallServiceRunning());
+        manager.Start(RenderConfiguration(configuration, KernelLog, status, stack));
         // A child process merely existing is not readiness: wait for its TUN interface.
         var settled = 0;
         for (var attempt = 0; attempt < ReadyPolls; attempt++)
@@ -107,6 +110,8 @@ public sealed class TunnelTransport : ITunnelTransport
         => RenderConfiguration(configuration, kernelLog, null);
 
     public static JsonElement RenderConfiguration(JsonElement configuration, bool kernelLog, KernelStatusEndpoint? status)
+        => RenderConfiguration(configuration, kernelLog, status, null);
+    public static JsonElement RenderConfiguration(JsonElement configuration, bool kernelLog, KernelStatusEndpoint? status, string? stack)
     {
         var node = JsonNode.Parse(configuration.GetRawText()) as JsonObject
             ?? throw new InvalidDataException("服务器连接配置无效。");
@@ -117,6 +122,7 @@ public sealed class TunnelTransport : ITunnelTransport
         tuns[0]["strict_route"] = true;
         tuns[0]["auto_route"] = true;
         tuns[0]["route_address"] = new JsonArray(RouteGuard.TunRoutes.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
+        if (stack is not null) tuns[0]["stack"] = stack;
         // 只有测试包把顶层 log 换成 warn 级；正式包不碰配置里的 log 段，输出与改动前逐字节相同。
         if (kernelLog) node["log"] = new JsonObject { ["disabled"] = false, ["level"] = "warn", ["timestamp"] = true };
         // 状态口只在测试包加；原有 experimental 对象直接在它上面加键，其余键原样保留。

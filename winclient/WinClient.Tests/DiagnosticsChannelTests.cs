@@ -193,6 +193,84 @@ public sealed class DiagnosticsChannelTests
             new KernelStatusEndpoint(23456, "s"), idle, null, cancel.Token));
     }
 
+    [Fact]
+    public void KernelStackFollowsFirewallService()
+    {
+        Assert.Equal("system", KernelStack.SystemStack);
+        Assert.Equal("gvisor", KernelStack.UserSpaceStack);
+        Assert.Equal(KernelStack.SystemStack, KernelStack.Pick(true));
+        Assert.Equal(KernelStack.UserSpaceStack, KernelStack.Pick(false));
+    }
+
+    [Fact]
+    public void RealFirewallServiceQueryReturnsWithoutThrowing()
+    {
+        var running = KernelStack.FirewallServiceRunning();
+        Assert.Contains(KernelStack.Pick(running), new[] { KernelStack.SystemStack, KernelStack.UserSpaceStack });
+    }
+
+    [Fact]
+    public void RenderWithoutStackKeepsConfigurationUnchanged()
+    {
+        var configuration = StackConfiguration();
+        Assert.Equal(TunnelTransport.RenderConfiguration(configuration, false, null).GetRawText(),
+            TunnelTransport.RenderConfiguration(configuration, false, null, null).GetRawText());
+        Assert.Equal(TunnelTransport.RenderConfiguration(configuration, true, null).GetRawText(),
+            TunnelTransport.RenderConfiguration(configuration, true, null, null).GetRawText());
+        Assert.Equal(TunnelTransport.RenderConfiguration(configuration).GetRawText(),
+            TunnelTransport.RenderConfiguration(configuration, false, null, null).GetRawText());
+    }
+
+    [Fact]
+    public void RenderWithStackOnlyChangesTunStack()
+    {
+        var configuration = StackConfiguration();
+        var plain = JsonNode.Parse(TunnelTransport.RenderConfiguration(configuration, false, null).GetRawText())!.AsObject();
+        var picked = JsonNode.Parse(TunnelTransport.RenderConfiguration(configuration, false, null, KernelStack.UserSpaceStack).GetRawText())!.AsObject();
+        Assert.Equal("system", plain["inbounds"]![0]!["stack"]!.GetValue<string>());
+        Assert.Equal("gvisor", picked["inbounds"]![0]!["stack"]!.GetValue<string>());
+        Assert.True(picked["inbounds"]![0]!["strict_route"]!.GetValue<bool>());
+        Assert.True(picked["inbounds"]![0]!["auto_route"]!.GetValue<bool>());
+        Assert.Equal(KillSwitchPlanner.TunAlias, picked["inbounds"]![0]!["interface_name"]!.GetValue<string>());
+        picked["inbounds"]![0]!["stack"] = "system";
+        Assert.Equal(plain.ToJsonString(), picked.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData(true, "system")]
+    [InlineData(false, "gvisor")]
+    public async Task TransportPicksStackFromFirewallService(bool running, string expected)
+    {
+        using var directory = new TempDirectory();
+        var manager = new SingBoxProcessManager(CreateExecutable(directory), "YuanC", new QuietLauncher(),
+            new AuthTests.MemoryLog(), directory.Path, new StrayKernelSweeper(new FakeKernelTable()));
+        var asked = 0;
+        using var transport = new TunnelTransport(manager, () => true, (_, _) => Task.CompletedTask,
+            firewallServiceRunning: () => { asked++; return running; });
+        await transport.StartAsync(StackConfiguration(), CancellationToken.None);
+        var saved = JsonNode.Parse(File.ReadAllText(manager.ConfigPath))!.AsObject();
+        Assert.Equal(expected, saved["inbounds"]![0]!["stack"]!.GetValue<string>());
+        Assert.Equal(1, asked);
+        transport.Stop();
+    }
+
+    [Fact]
+    public async Task TransportWithoutFirewallProbeKeepsConfiguredStack()
+    {
+        using var directory = new TempDirectory();
+        var manager = new SingBoxProcessManager(CreateExecutable(directory), "YuanC", new QuietLauncher(),
+            new AuthTests.MemoryLog(), directory.Path, new StrayKernelSweeper(new FakeKernelTable()));
+        using var transport = new TunnelTransport(manager, () => true, (_, _) => Task.CompletedTask);
+        await transport.StartAsync(StackConfiguration(), CancellationToken.None);
+        var saved = JsonNode.Parse(File.ReadAllText(manager.ConfigPath))!.AsObject();
+        Assert.Equal("system", saved["inbounds"]![0]!["stack"]!.GetValue<string>());
+        transport.Stop();
+    }
+
+    private static JsonElement StackConfiguration() => JsonDocument.Parse(
+        "{\"log\":{\"disabled\":true},\"inbounds\":[{\"type\":\"tun\",\"tag\":\"tun-in\",\"stack\":\"system\"}]," +
+        "\"outbounds\":[{\"type\":\"direct\",\"tag\":\"proxy\"}]}").RootElement;
+
     private static JsonElement TransportConfiguration() => JsonSerializer.SerializeToElement(new
     {
         log = new { disabled = true },
