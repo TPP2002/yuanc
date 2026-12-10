@@ -25,6 +25,8 @@ class Node:
     country: str = ""
     # 安装时把 TCP 拥塞算法设为 BBR；改回 false 不会撤回已装的设置。
     tcp_bbr: bool = True
+    # 给本项目的服务留住内存和处理器；改回 false 再跑一次 init 就撤掉。
+    resource_guard: bool = True
 
 
 @dataclass

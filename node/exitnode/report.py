@@ -3,7 +3,7 @@
 import copy
 import json
 
-from . import authsync, netinfo, publisher, service
+from . import authsync, netinfo, publisher, resguard, service
 from .admin import server as admin_server
 from .rescue import state as rescue_state
 from .status import evaluate
@@ -40,6 +40,8 @@ def check_result(config, runner, base=None):
     result["layers"].insert(-1, watchdog_check(config, runner))
     result["layers"].insert(-1, rescue_check(runner))
     result["layers"].insert(-1, service.harden_check(runner))
+    if config.node.resource_guard:
+        result["layers"].insert(-1, resguard.check(runner))
     if config.authsync.enabled:
         result["layers"].insert(-1, authsync.check(config, runner))
     if config.publisher.mode == "upnp":

@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from . import tcptune
+from . import resguard, tcptune
 from .runner import Runner
 
 UNITS = {"exitnode-admin.service", "exitnode-proxy.service",
@@ -52,12 +52,15 @@ class Manifest:
         if not isinstance(spec, dict):
             raise TypeError("撤回方案格式错误")
         kind = spec.get("kind")
-        if kind not in {"remove_file", "restore_file", "systemctl", "nft", "user", "sysctl"}:
+        if kind not in {"remove_file", "restore_file", "systemctl", "nft", "user", "sysctl",
+                        "resguard"}:
             raise ValueError("撤回方案类型不支持")
         if kind == "user" and spec.get("name") != SERVICE_ACCOUNT:
             raise ValueError("只允许撤回本项目的服务账户")
         if kind == "sysctl" and spec != {"kind": "sysctl", "path": tcptune.DROPIN}:
             raise ValueError("只允许撤回本项目的系统设置文件")
+        if kind == "resguard" and spec != {"kind": "resguard", "path": resguard.SLICE_PATH}:
+            raise ValueError("只允许撤回本项目的资源设置文件")
         if kind in {"remove_file", "restore_file"}:
             path = PurePosixPath(spec.get("path", ""))
             if not path.is_absolute() or str(path) == "/" or ".." in path.parts:
@@ -117,6 +120,8 @@ class Manifest:
             self.runner.run(["userdel", SERVICE_ACCOUNT], check=False)
         elif kind == "sysctl":
             tcptune.undo(self.runner)
+        elif kind == "resguard":
+            resguard.remove(self.runner)
 
     def rollback(self, to_step=None):
         if to_step is not None and not any(s["step"] == to_step for s in self.steps):
