@@ -12,7 +12,8 @@ SLICE_PATH = SYSTEM + SLICE
 # systemd 对名字以 exitnode- 开头的每个服务都会读这个目录，所以一份文件管住本项目全部服务。
 MEMBER_DIR = SYSTEM + "exitnode-.service.d"
 PROXY_DIR = SYSTEM + "exitnode-proxy.service.d"
-MEMBER_DROPIN = MEMBER_DIR + "/50-exitnode-resources.conf"
+# 两份附加设置不能同名：更具体的目录里的同名文件会把前缀目录里的那份盖掉。
+MEMBER_DROPIN = MEMBER_DIR + "/50-exitnode-slice.conf"
 PROXY_DROPIN = PROXY_DIR + "/50-exitnode-resources.conf"
 STEP = "资源保底"
 PROXY = "exitnode-proxy.service"

@@ -12,7 +12,7 @@ from test_cli import CONFIG, EXAMPLE, fake
 
 MANIFEST = "/var/lib/exitnode/manifest.json"
 SLICE = "/etc/systemd/system/exitnode.slice"
-MEMBERS = "/etc/systemd/system/exitnode-.service.d/50-exitnode-resources.conf"
+MEMBERS = "/etc/systemd/system/exitnode-.service.d/50-exitnode-slice.conf"
 PROXY = "/etc/systemd/system/exitnode-proxy.service.d/50-exitnode-resources.conf"
 OURS = (SLICE, MEMBERS, PROXY)
 LONG_RUNNING = ("exitnode-proxy.service", "exitnode-admin.service",
@@ -145,6 +145,16 @@ def test_guard_takes_itself_off_when_tunnel_does_not_come_back(capsys):
     step = next(s for s in steps(runner) if s["step"] == "资源保底")
     assert step["done_at"] is None
     assert main(["rollback"], runner) == 0
+
+
+def test_dropin_file_names_differ_so_none_is_shadowed():
+    # systemd 的规矩：更具体的目录里的同名文件，盖掉前缀目录里的那一份。
+    # 真 systemd 上实测过同名的后果：隧道服务读不到「进分组」那份，留在 system.slice。
+    from exitnode.console import install as console_install
+
+    names = [path.rsplit("/", 1)[1]
+             for path in (resguard.MEMBER_DROPIN, resguard.PROXY_DROPIN, console_install.DROPIN)]
+    assert len(set(names)) == 3
 
 
 def test_guard_takes_itself_off_when_reload_fails(capsys):
