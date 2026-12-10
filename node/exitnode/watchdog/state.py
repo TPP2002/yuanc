@@ -22,7 +22,12 @@ def fresh():
             "last_ok_at": None, "actions": [], "restart_count_window": 0,
             "restart_times": [], "last_rollback_at": None, "last_reboot_at": None,
             "updated_at": None, "last_failure_tick_at": None, "next_action_at": None,
-            "rollback_attempted": False, "reason": "尚未检查", "probes": []}
+            "rollback_attempted": False, "reason": "尚未检查", "probes": [],
+            "pressure": None}
+
+
+# 后加的项：旧版本写的记录里没有，读的时候按空处理，不能因此判记录损坏。
+OPTIONAL = {"pressure"}
 
 
 def record(value, name, now, reason):
@@ -36,9 +41,9 @@ def read(config, runner):
         return None
     try:
         raw = json.loads(runner.read_file(path(config)))
-        if not isinstance(raw, dict) or not fresh().keys() <= raw.keys():
+        if not isinstance(raw, dict) or not fresh().keys() - OPTIONAL <= raw.keys():
             raise ValueError
-        value = {key: raw[key] for key in fresh()}
+        value = {key: raw.get(key) for key in fresh()}
         if value["state"] not in {"normal", "degraded", "manual"}:
             raise ValueError
         for key in ("consecutive_failures", "restart_count_window"):
@@ -61,6 +66,11 @@ def read(config, runner):
                 raise ValueError
             timestamp(item["at"])
         value["actions"] = value["actions"][-50:]
+        # 压力读数只供查看，写坏了就丢掉这一项，不连累整份记录。
+        reading = value["pressure"]
+        if not (isinstance(reading, dict)
+                and all(type(number) in (int, float) for number in reading.values())):
+            value["pressure"] = None
         return value
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise ValueError("看门狗记录损坏，需要重新检查") from exc
