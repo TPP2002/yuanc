@@ -1,1 +1,4 @@
-<resources><string name="app_name">澳洲出口</string></resources>
+<resources>
+    <string name="app_name">澳洲出口</string>
+    <string name="vpn_label">澳洲VPN</string>
+</resources>
