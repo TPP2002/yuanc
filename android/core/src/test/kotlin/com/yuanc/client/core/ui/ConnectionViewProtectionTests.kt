@@ -27,8 +27,8 @@ class ConnectionViewProtectionTests {
         val h = ConnectionView.hero(connected.copy(protection = off), ready, Busy.None)
         assertEquals(TileSpec(Tone.Warn, Glyph.Check, filled = true), h.tile)
         assertEquals(ViewTexts.CONNECTED, h.title)
-        assertEquals(ViewTexts.UNPROTECTED_SUB, h.subtitle)
-        assertEquals(TextTone.Warn, h.subtitleTone)
+        assertEquals("", h.subtitle)
+        assertEquals(TextTone.Muted, h.subtitleTone)
     }
     @Test fun mismatchOverridesProtectionWarning() {
         val h = ConnectionView.hero(connected.copy(exit = ExitStatus.Mismatch, protection = off), ready, Busy.None)
@@ -56,10 +56,10 @@ class ConnectionViewProtectionTests {
         val s = connected.copy(protection = off, hint = "hint", exit = ExitStatus.Mismatch)
         assertEquals(MessageLine("local", TextTone.Bad), ConnectionView.message(s, "local"))
         assertEquals(MessageLine("hint", TextTone.Bad), ConnectionView.message(s, null))
-        assertEquals(MessageLine(ViewTexts.UNPROTECTED_DETAIL, TextTone.Warn), ConnectionView.message(s.copy(hint = null), null))
-        assertEquals(MessageLine(ViewTexts.GUARDING_DETAIL, TextTone.Warn), ConnectionView.message(manual.copy(message = "ignored"), null))
-        assertEquals(MessageLine("recovering", TextTone.Warn), ConnectionView.message(TunnelSnapshot(state = ConnectionState.Reconnecting, message = "recovering"), null))
-        assertEquals(MessageLine("error", TextTone.Bad), ConnectionView.message(TunnelSnapshot(message = "error"), null))
+        assertNull(ConnectionView.message(s.copy(hint = null), null))
+        assertNull(ConnectionView.message(manual.copy(message = "ignored"), null))
+        assertNull(ConnectionView.message(TunnelSnapshot(state = ConnectionState.Reconnecting, message = "recovering"), null))
+        assertNull(ConnectionView.message(TunnelSnapshot(message = "error"), null))
     }
     @Test fun pairingLockedByActiveOrGuarding() {
         ConnectionState.entries.forEach {

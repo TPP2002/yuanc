@@ -51,11 +51,11 @@ fun ProtectionGuide(snapshot: TunnelSnapshot, protection: ProtectionUi, onAction
                 reading.isProtected -> ViewTexts.PROTECTION_ON
                 else -> ViewTexts.PROTECTION_OFF
             }
-            GuideItem(UiTexts.GUIDE_VPN, UiTexts.GUIDE_VPN_DESCRIPTION, vpnStatus, reading?.isProtected == false, ViewTexts.GO_OPEN) { onAction(ProtectionAction.OpenVpnSettings) }
+            GuideItem(UiTexts.GUIDE_VPN, UiTexts.GUIDE_VPN_HINT, vpnStatus, reading?.isProtected == false, ViewTexts.GO_OPEN) { onAction(ProtectionAction.OpenVpnSettings) }
             Divider()
-            GuideItem(UiTexts.GUIDE_BATTERY, UiTexts.GUIDE_BATTERY_DESCRIPTION, if (protection.batteryIgnored) UiTexts.BATTERY_OFF else UiTexts.BATTERY_ON, !protection.batteryIgnored, UiTexts.GO_SETTINGS) { onAction(ProtectionAction.OpenBatterySettings) }
+            GuideItem(UiTexts.GUIDE_BATTERY, null, if (protection.batteryIgnored) UiTexts.BATTERY_OFF else UiTexts.BATTERY_ON, !protection.batteryIgnored, UiTexts.GO_SETTINGS) { onAction(ProtectionAction.OpenBatterySettings) }
             Divider()
-            GuideItem(UiTexts.GUIDE_AUTOSTART, UiTexts.GUIDE_AUTOSTART_DESCRIPTION, null, false, UiTexts.GO_SETTINGS) { onAction(ProtectionAction.OpenAppDetails) }
+            GuideItem(UiTexts.GUIDE_AUTOSTART, null, null, false, UiTexts.GO_SETTINGS) { onAction(ProtectionAction.OpenAppDetails) }
             Spacer(Modifier.height(Tokens.s3))
             YcButton(UiTexts.GOT_IT, { onAction(ProtectionAction.GuideDone) }, Modifier.fillMaxWidth())
         }
@@ -63,16 +63,20 @@ fun ProtectionGuide(snapshot: TunnelSnapshot, protection: ProtectionUi, onAction
 }
 
 @Composable
-private fun GuideItem(title: String, description: String, status: String?, warning: Boolean, button: String, onClick: () -> Unit) {
+private fun GuideItem(title: String, hint: String?, status: String?, warning: Boolean, button: String, onClick: () -> Unit) {
     val palette = LocalPalette.current
-    Column(Modifier.fillMaxWidth().padding(vertical = Tokens.s3)) {
-        Text(title, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(Tokens.s2))
-        Text(description, color = palette.text2, fontSize = Tokens.small, lineHeight = Tokens.smallLine)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (status != null) Text(status, Modifier.weight(1f), color = if (warning) palette.warn else palette.text2, fontSize = Tokens.small)
-            else Spacer(Modifier.weight(1f))
-            YcButton(button, onClick, kind = ButtonKind.Quiet)
+    Row(Modifier.fillMaxWidth().padding(vertical = Tokens.s3), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.Bold)
+            if (hint != null) {
+                Spacer(Modifier.height(Tokens.s1))
+                Text(hint, color = palette.text2, fontSize = Tokens.small, lineHeight = Tokens.smallLine)
+            }
+            if (status != null) {
+                Spacer(Modifier.height(Tokens.s1))
+                Text(status, color = if (warning) palette.warn else palette.text2, fontSize = Tokens.small)
+            }
         }
+        YcButton(button, onClick, kind = ButtonKind.Quiet)
     }
 }
