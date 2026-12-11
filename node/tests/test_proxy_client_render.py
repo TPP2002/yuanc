@@ -22,7 +22,7 @@ def inputs():
     return ProxyContext(**ctx), Device(**data["device"])
 
 
-def assert_no_fallback(config):
+def assert_no_fallback(config, *, tun_ipv6=True):
     outbounds = {o["tag"]: o for o in config["outbounds"]}
     assert {o["type"] for o in outbounds.values()} == {"vless", "hysteria2", "urltest"}
     assert outbounds["proxy"]["outbounds"] == ["main", "backup"]
@@ -41,7 +41,8 @@ def assert_no_fallback(config):
     assert tun["auto_route"] is True and tun["strict_route"] is True
     assert "sniff" not in tun and tun["stack"] == "system"
     assert "172.19.0.1/30" in tun["address"]
-    assert any(ipaddress.ip_interface(a).version == 6 for a in tun["address"])
+    # 电脑版的虚拟网卡带 IPv6 地址;安卓只配 IPv4,IPv6 由系统拦(docs/开工须知-安卓.md §6)。
+    assert any(ipaddress.ip_interface(a).version == 6 for a in tun["address"]) is tun_ipv6
     assert not tun.get("route_exclude_address")
     for tag in ("main", "backup"):
         assert ipaddress.ip_address(outbounds[tag]["server"]).version == 4
@@ -104,7 +105,7 @@ def test_connection_address_must_be_ipv4(inputs, host, render):
 def test_android_and_vless_export(inputs):
     ctx, device = inputs
     android = render_android_subscription(ctx, device)
-    assert_no_fallback(android)
+    assert_no_fallback(android, tun_ipv6=False)
     assert android["inbounds"][0]["platform"] == {"http_proxy": {"enabled": False}}
     assert android["outbounds"] == render_client_windows(ctx, device)["outbounds"]
     parsed = urlsplit(vless_link(ctx, device))
