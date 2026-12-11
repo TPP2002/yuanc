@@ -1,10 +1,12 @@
 package com.yuanc.client.tunnel
 
+import android.app.AlarmManager
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import com.yuanc.client.BuildConfig
 import com.yuanc.client.core.logging.RedactingLog
 import com.yuanc.client.core.protection.ProtectionReading
@@ -23,11 +25,14 @@ import kotlinx.coroutines.*
 class TunnelService : VpnService(), TunnelPort {
     companion object {
         const val PROTECTION_INTERVAL_MS = 60_000L
+        const val WATCH_DELAY_MS = 90_000L
+        const val WATCH_INTERVAL_MS = 30_000L
     }
     private val executor = Executors.newSingleThreadExecutor()
     private val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
     private val tunSlot = TunSlot<ParcelFileDescriptor>()
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private val alarm by lazy { getSystemService(AlarmManager::class.java) }
     private val monitor by lazy { DefaultNetworkMonitor(connectivity) }
     private val notification by lazy { TunnelNotification(this) }
     private val connectIntent by lazy { ConnectIntentStore(File(filesDir, "session")) }
@@ -40,6 +45,7 @@ class TunnelService : VpnService(), TunnelPort {
     private var nodeHost: String? = null
     private var monitorStarted = false
     private var protectionJob: Job? = null
+    private var watchJob: Job? = null
     private var debugFailures = 0
     @Volatile private var foreground = false
 
@@ -90,11 +96,32 @@ class TunnelService : VpnService(), TunnelPort {
             foregroundFailed(origin)
             return START_NOT_STICKY
         }
+        startWatch()
         scope.launch { session.start(origin) }
         return START_STICKY
     }
 
+    private fun startWatch() {
+        if (watchJob != null) return
+        watchJob = scope.launch {
+            while (true) {
+                alarm.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + WATCH_DELAY_MS, TunnelContract.watchPending(this@TunnelService))
+                delay(WATCH_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun stopWatch() {
+        watchJob?.cancel()
+        watchJob = null
+        try {
+            alarm.cancel(TunnelContract.watchPending(this))
+        } catch (_: Exception) {
+        }
+    }
+
     private fun foregroundFailed(origin: StartOrigin) {
+        stopWatch()
         scope.launch {
             session.destroyed()
             connectIntent.set(false)
@@ -195,6 +222,7 @@ class TunnelService : VpnService(), TunnelPort {
     }
     override fun alert(text: String?) = notification.alert(text)
     override fun finish() {
+        stopWatch()
         foreground = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -204,6 +232,7 @@ class TunnelService : VpnService(), TunnelPort {
         TunnelStatusHub.onDisconnect = null
         TunnelStatusHub.onRefresh = null
         TunnelStatusHub.debug = null
+        stopWatch()
         executor.execute {
             session.destroyed()
             scope.cancel()
