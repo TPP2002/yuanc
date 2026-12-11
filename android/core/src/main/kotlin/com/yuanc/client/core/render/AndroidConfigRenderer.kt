@@ -6,6 +6,7 @@ import kotlinx.serialization.json.*
 object AndroidConfigRenderer {
     fun renderText(node: NodeInfo): String = render(node).toString()
 
+    // 虚拟网卡只配 IPv4 地址:没有 IPv6 地址和路由时系统自己拦掉 IPv6;配了 IPv6 地址,连接库开 IPv6 接收端口要等 1 秒重试,这 1 秒全机不通。
     fun render(node: NodeInfo): JsonObject = buildJsonObject {
         put("log", buildJsonObject { put("disabled",true) })
         put("dns", buildJsonObject {
@@ -13,7 +14,7 @@ object AndroidConfigRenderer {
             put("final","dns-remote"); put("strategy","ipv4_only")
         })
         put("inbounds",buildJsonArray { add(buildJsonObject {
-            put("type","tun"); put("tag","tun-in"); put("address",buildJsonArray { add("172.19.0.1/30"); add("fdfe:dcba:9876::1/126") })
+            put("type","tun"); put("tag","tun-in"); put("address",buildJsonArray { add("172.19.0.1/30") })
             put("auto_route",true); put("strict_route",true); put("stack","system"); put("platform",buildJsonObject { put("http_proxy",buildJsonObject { put("enabled",false) }) })
         }) })
         put("outbounds",buildJsonArray {
