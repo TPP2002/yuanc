@@ -9,7 +9,7 @@ object ViewTexts {
     const val LAST_OFF = "上次连接时没开"
     const val NEVER_CONNECTED = "还没连接过"
     const val UNPROTECTED_SUB = "断网保护没打开"
-    const val UNPROTECTED_DETAIL = "连接断了会直接走国内网络。打开系统里的「始终开启的 VPN」和「屏蔽未使用 VPN 的连接」才能挡住。"
+    const val UNPROTECTED_DETAIL = "连接断了会直接走国内网络。在系统 VPN 设置里点本应用旁边的齿轮，把里面两个开关都打开才能挡住。"
     const val GO_OPEN = "去打开"
     const val RECONNECT = "重新连接"
     const val GUARDING_DETAIL = "为了不走国内网络，别的应用都被挡着。点「重新连接」再试；要用国内网络，点「断开」。"

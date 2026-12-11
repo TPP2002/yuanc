@@ -2,10 +2,10 @@ package com.yuanc.client.ui
 
 object UiTexts {
     const val DISCONNECT_TITLE = "断开连接？"
-    const val DISCONNECT_DESCRIPTION = "断开后手机会上不了网，直到再次连接或重启手机；要用国内网络，到系统设置里关掉本应用的「屏蔽未使用 VPN 的连接」。"
+    const val DISCONNECT_DESCRIPTION = "断开后手机会上不了网，直到再次连接或重启手机；要用国内网络，到系统 VPN 设置里点本应用旁边的齿轮，关掉第二个开关。"
     const val GUIDE_TITLE = "打开断网保护"
-    const val GUIDE_VPN = "始终开启的 VPN、屏蔽未使用 VPN 的连接"
-    const val GUIDE_VPN_DESCRIPTION = "连接断了时，靠这两项挡住别的应用走国内网络。在系统 VPN 设置里点本应用旁边的齿轮打开。"
+    const val GUIDE_VPN = "VPN 设置里的两个开关"
+    const val GUIDE_VPN_DESCRIPTION = "点本应用旁边的齿轮，把「始终开启」和下面那一项都打开。连接断了时，靠它们挡住别的应用走国内网络。"
     const val GUIDE_BATTERY = "关闭电池优化"
     const val GUIDE_BATTERY_DESCRIPTION = "不关的话，系统可能在后台停掉连接，断了也拉不起来。"
     const val GUIDE_AUTOSTART = "允许自启动和后台运行"

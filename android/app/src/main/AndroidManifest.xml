@@ -20,6 +20,7 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <receiver android:name=".watch.TunnelWatchReceiver" android:exported="false" />
         <!-- 规范检查要求系统豁免类型另带精确闹钟权限；VPN 应用走 VPN 许可，上游官方安卓应用同样忽略此项。 -->
         <!-- 系统的 VPN 许可弹窗取本服务的名字，转义后超过 30 个字符会被截成乱码；一个汉字转义后占 8 个字符，所以名字最多三个汉字。 -->
         <service

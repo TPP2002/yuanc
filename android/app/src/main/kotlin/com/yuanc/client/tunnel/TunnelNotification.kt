@@ -13,6 +13,7 @@ import com.yuanc.client.MainActivity
 import com.yuanc.client.core.state.ConnectionState
 import com.yuanc.client.core.tunnel.TunnelSnapshot
 import com.yuanc.client.core.tunnel.TunnelTexts
+import com.yuanc.client.ipc.AlertNotifier
 import com.yuanc.client.ipc.TunnelContract
 
 class TunnelNotification(private val service: Service) {
@@ -55,20 +56,6 @@ class TunnelNotification(private val service: Service) {
     }
 
     fun alert(text: String?) {
-        val manager = service.getSystemService(NotificationManager::class.java)
-        if (text == null) {
-            manager.cancel(2)
-            return
-        }
-        manager.createNotificationChannel(NotificationChannel("alerts", TunnelTexts.ALERT_CHANNEL, NotificationManager.IMPORTANCE_HIGH))
-        val open = Intent(service, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val pending = PendingIntent.getActivity(service, 2, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        manager.notify(2, NotificationCompat.Builder(service, "alerts")
-            .setSmallIcon(R.drawable.ic_stat_tunnel)
-            .setContentTitle(TunnelTexts.NOTIFICATION_TITLE)
-            .setContentText(text)
-            .setContentIntent(pending)
-            .setAutoCancel(true)
-            .build())
+        AlertNotifier.show(service, text)
     }
 }
