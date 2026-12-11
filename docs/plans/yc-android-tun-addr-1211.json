@@ -3,11 +3,11 @@
   "taskId": "ANDROID-TUN-FAKE-CONNECTED-1211",
   "slug": "yc-android-tun-addr-1211",
   "title": "安卓建网卡的两处改法:显示已连接却不通、每次连接先卡一秒",
-  "goal": "一、要做什么\n\n看板 ANDROID-TUN-FAKE-CONNECTED-1211。真机查实两个毛病,病根都在建虚拟网卡这一步(事实见 background):\n1. 约一到两成的连接,界面显示「已连接」,所有 TCP 连接被拒,不会自己恢复,要手动断开重连。\n2. 每次连接后头 1 秒全机不通。\n\n做完:\n1. App 交给系统的 IPv4 网卡地址一律是 /32,原前缀另加一条路由。\n2. 生成的配置里,虚拟网卡只有 IPv4 地址 172.19.0.1/30。\n3. docs/开工须知-安卓.md 多一节,写明这两条规矩和原因。\n\n二、core:地址方案(先写测试,再写实现)\n\n新文件 android/core/src/main/kotlin/com/yuanc/client/core/tunnel/TunAddressPlan.kt,照下面写(签名、数据类、注释里的「先删后加」不许改;函数体可以换写法,行为以测试为准):\n\npackage com.yuanc.client.core.tunnel\n\n/**\n * 交给系统的网卡地址和补充路由。\n * IPv4 一律按 /32 交:掩码不是 /32 时系统会先删后加这个地址,删的那一下会清掉绑在它上面的端口。\n * 原前缀另加一条路由,前缀里的其他地址仍然进网卡。IPv6 原样交。\n */\nobject TunAddressPlan {\n    data class Plan(val addresses: List<Pair<String, Int>>, val routes: List<Pair<String, Int>>)\n\n    fun plan(inet4: List<Pair<String, Int>>, inet6: List<Pair<String, Int>>): Plan {\n        val routes = inet4.map { network(it.first, it.second) to it.second }.filter { it.second < 32 }.distinct()\n        return Plan(inet4.map { it.first to 32 } + inet6, routes)\n    }\n\n    private fun network(address: String, length: Int): String {\n        require(length in 0..32) { \"IPv4 前缀长度不在 0~32:$length\" }\n        val parts = address.split(\".\")\n        require(parts.size == 4) { \"不是 IPv4 地址:$address\" }\n        var value = 0L\n        for (part in parts) {\n            val octet = part.toIntOrNull()\n            require(octet != null && octet in 0..255 && part == octet.toString()) { \"不是 IPv4 地址:$address\" }\n            value = (value shl 8) or octet.toLong()\n        }\n        val mask = if (length == 0) 0L else (0xFFFFFFFFL shl (32 - length)) and 0xFFFFFFFFL\n        val base = value and mask\n        return listOf(24, 16, 8, 0).joinToString(\".\") { ((base shr it) and 0xFF).toString() }\n    }\n}\n\n新测试 android/core/src/test/kotlin/com/yuanc/client/core/tunnel/TunAddressPlanTests.kt,不少于 6 条,至少覆盖:\n- (\"172.19.0.1\", 30) → addresses 是 [(\"172.19.0.1\", 32)],routes 是 [(\"172.19.0.0\", 30)];\n- 前缀本来就是 32 的 IPv4 → 地址原样,routes 为空;\n- 路由取网络号:(\"10.1.2.3\", 24) → (\"10.1.2.0\", 24);(\"172.19.0.2\", 30) → (\"172.19.0.0\", 30);(\"203.0.113.9\", 0) → (\"0.0.0.0\", 0);\n- IPv6 原样交、排在 IPv4 之后、不产生路由(测试里的 IPv6 地址用 fd00::1,不写 fdfe 开头的);\n- 两个 IPv4 落在同一前缀时 routes 只有一条;\n- 坏输入抛 IllegalArgumentException:\"172.19.0\"、\"172.19.0.256\"、\"a.b.c.d\"、\"01.2.3.4\",以及前缀长度 33 和 -1;\n- 两个列表都空 → addresses 和 routes 都空。\n\n三、core:配置里的网卡地址\n\nandroid/core/src/main/kotlin/com/yuanc/client/core/render/AndroidConfigRenderer.kt:\n- 虚拟网卡的 address 只留一项,整句写成 put(\"address\",buildJsonArray { add(\"172.19.0.1/30\") });\n- 在 fun render 上一行加这句注释(一字不改):\n    // 虚拟网卡只配 IPv4 地址:没有 IPv6 地址和路由时系统自己拦掉 IPv6;配了 IPv6 地址,连接库开 IPv6 接收端口要等 1 秒重试,这 1 秒全机不通。\n- 这个文件别的地方一个字不动:stack 仍是 system,route 里 ip_version 6 → reject 那条规则留着,dns 的 strategy 仍是 ipv4_only。\n\n新测试 android/core/src/test/kotlin/com/yuanc/client/core/render/AndroidConfigRendererTunTests.kt,不少于 3 条,用 testPairing().node 渲染后断言:\n- tun 入站的 address 恰为 [\"172.19.0.1/30\"],没有带冒号的项;\n- tun 入站 stack 为 \"system\",auto_route 与 strict_route 为 true;\n- route.rules 里仍有 ip_version 为 6、action 为 \"reject\" 的一条;dns.strategy 为 \"ipv4_only\"。\n\n四、app:建网卡\n\nandroid/app/src/main/kotlin/com/yuanc/client/tunnel/LibboxPlatform.kt 的 openTun:\n- 加 import com.yuanc.client.core.tunnel.TunAddressPlan;\n- 把「(a4 + a6).forEach { builder.addAddress(it.first, it.second) }」这一行换成下面四行(一字不改):\n        // IPv4 地址按 /32 交给系统,原前缀另加路由:掩码不是 /32 时系统会先删后加这个地址,\n        // 删的那一下会清掉绑在它上面的端口,连接库刚开的 TCP 接收端口被清后界面显示已连接但所有连接被拒。\n        val plan = TunAddressPlan.plan(a4, a6)\n        plan.addresses.forEach { builder.addAddress(it.first, it.second) }\n- if (auto) 里,安卓 13 及以上那一支,在 r6 那一行之后、排除路由那一行之前加:\n                plan.routes.forEach { builder.addRoute(IpPrefix(InetAddress.getByName(it.first), it.second)) }\n- else 那一支,在 (range4 + range6) 那一行之后加:\n                plan.routes.forEach { builder.addRoute(it.first, it.second) }\n- fingerprint 那一行不动;这个文件别的地方不动。整个文件里 builder.addAddress( 只许出现这一处。\n\n五、开工须知\n\ndocs/开工须知-安卓.md 末尾加一节,原文如下(一字不改):\n\n## 6. 网卡地址的两条规矩\n\n2026-12-11 在真机(三星 S25 Ultra,安卓 16)上查实。改建网卡的代码或配置里的网卡地址之前先读。\n\n- **IPv4 地址按 /32 交给系统,原前缀另加一条路由**(core 的 `TunAddressPlan`,隧道包的 `LibboxPlatform.openTun` 用它)。系统给网卡设掩码时,掩码不是 /32 就先删后加这个地址;删的那一下,系统会清掉绑在这个地址上的全部端口。连接库在网卡建好后几毫秒内开 TCP 接收端口,约一到两成的连接里它被一并清掉:界面显示「已连接」,所有连接被拒,不会自己恢复。/32 不触发先删后加。\n- **虚拟网卡只配 IPv4 地址**(core 的 `AndroidConfigRenderer`)。没有 IPv6 地址和路由时,系统自己把 IPv6 拦掉,所以不许调 `allowFamily`。配了 IPv6 地址,连接库开 IPv6 接收端口时地址还没就绪,固定等 1 秒重试,这 1 秒全机不通。\n\n六、验收\n\n四项全绿才交活:\n- SHAPE:python -I docs/plans/checks/yc_android_tun_addr_1211.py shape\n- CORE:python -I docs/plans/checks/yc_android_tun_addr_1211.py core(core 用例不少于 178 条,TunAddressPlanTests 不少于 6 条,AndroidConfigRendererTunTests 不少于 3 条,原有各测试类条数不减,失败、出错、跳过都是 0)\n- APP:python -I docs/plans/checks/yc_android_tun_addr_1211.py app(规范检查、编调试包、核安装包)\n- RUFF:python -m ruff check .\n\nandroid 的 src/main 下任何文件(含注释)不许出现 fdfe:dcba、allowFamily、allowBypass。",
+  "goal": "一、要做什么\n\n看板 ANDROID-TUN-FAKE-CONNECTED-1211。真机查实两个毛病,病根都在建虚拟网卡这一步(事实见 background):\n1. 约一到两成的连接,界面显示「已连接」,所有 TCP 连接被拒,不会自己恢复,要手动断开重连。\n2. 每次连接后头 1 秒全机不通。\n\n做完:\n1. App 交给系统的 IPv4 网卡地址一律是 /32,原前缀另加一条路由。\n2. 生成的配置里,虚拟网卡只有 IPv4 地址 172.19.0.1/30。\n3. docs/开工须知-安卓.md 多一节,写明这两条规矩和原因。\n\n二、core:地址方案(先写测试,再写实现)\n\n新文件 android/core/src/main/kotlin/com/yuanc/client/core/tunnel/TunAddressPlan.kt,照下面写(签名、数据类、注释里的「先删后加」不许改;函数体可以换写法,行为以测试为准):\n\npackage com.yuanc.client.core.tunnel\n\n/**\n * 交给系统的网卡地址和补充路由。\n * IPv4 一律按 /32 交:掩码不是 /32 时系统会先删后加这个地址,删的那一下会清掉绑在它上面的端口。\n * 原前缀另加一条路由,前缀里的其他地址仍然进网卡。IPv6 原样交。\n */\nobject TunAddressPlan {\n    data class Plan(val addresses: List<Pair<String, Int>>, val routes: List<Pair<String, Int>>)\n\n    fun plan(inet4: List<Pair<String, Int>>, inet6: List<Pair<String, Int>>): Plan {\n        val routes = inet4.map { network(it.first, it.second) to it.second }.filter { it.second < 32 }.distinct()\n        return Plan(inet4.map { it.first to 32 } + inet6, routes)\n    }\n\n    private fun network(address: String, length: Int): String {\n        require(length in 0..32) { \"IPv4 前缀长度不在 0~32:$length\" }\n        val parts = address.split(\".\")\n        require(parts.size == 4) { \"不是 IPv4 地址:$address\" }\n        var value = 0L\n        for (part in parts) {\n            val octet = part.toIntOrNull()\n            require(octet != null && octet in 0..255 && part == octet.toString()) { \"不是 IPv4 地址:$address\" }\n            value = (value shl 8) or octet.toLong()\n        }\n        val mask = if (length == 0) 0L else (0xFFFFFFFFL shl (32 - length)) and 0xFFFFFFFFL\n        val base = value and mask\n        return listOf(24, 16, 8, 0).joinToString(\".\") { ((base shr it) and 0xFF).toString() }\n    }\n}\n\n新测试 android/core/src/test/kotlin/com/yuanc/client/core/tunnel/TunAddressPlanTests.kt,不少于 6 条,至少覆盖:\n- (\"172.19.0.1\", 30) → addresses 是 [(\"172.19.0.1\", 32)],routes 是 [(\"172.19.0.0\", 30)];\n- 前缀本来就是 32 的 IPv4 → 地址原样,routes 为空;\n- 路由取网络号:(\"10.1.2.3\", 24) → (\"10.1.2.0\", 24);(\"172.19.0.2\", 30) → (\"172.19.0.0\", 30);(\"203.0.113.9\", 0) → (\"0.0.0.0\", 0);\n- IPv6 原样交、排在 IPv4 之后、不产生路由(测试里的 IPv6 地址用 fd00::1,不写 fdfe 开头的);\n- 两个 IPv4 落在同一前缀时 routes 只有一条;\n- 坏输入抛 IllegalArgumentException:\"172.19.0\"、\"172.19.0.256\"、\"a.b.c.d\"、\"01.2.3.4\",以及前缀长度 33 和 -1;\n- 两个列表都空 → addresses 和 routes 都空。\n\n三、core:配置里的网卡地址\n\nandroid/core/src/main/kotlin/com/yuanc/client/core/render/AndroidConfigRenderer.kt:\n- 虚拟网卡的 address 只留一项,整句写成 put(\"address\",buildJsonArray { add(\"172.19.0.1/30\") });\n- 在 fun render 上一行加这句注释(一字不改):\n    // 虚拟网卡只配 IPv4 地址:没有 IPv6 地址和路由时系统自己拦掉 IPv6;配了 IPv6 地址,连接库开 IPv6 接收端口要等 1 秒重试,这 1 秒全机不通。\n- 这个文件别的地方一个字不动:stack 仍是 system,route 里 ip_version 6 → reject 那条规则留着,dns 的 strategy 仍是 ipv4_only。\n\n新测试 android/core/src/test/kotlin/com/yuanc/client/core/render/AndroidConfigRendererTunTests.kt,不少于 3 条,用 testPairing().node 渲染后断言:\n- tun 入站的 address 恰为 [\"172.19.0.1/30\"],没有带冒号的项;\n- tun 入站 stack 为 \"system\",auto_route 与 strict_route 为 true;\n- route.rules 里仍有 ip_version 为 6、action 为 \"reject\" 的一条;dns.strategy 为 \"ipv4_only\"。\n\n四、app:建网卡\n\nandroid/app/src/main/kotlin/com/yuanc/client/tunnel/LibboxPlatform.kt 的 openTun:\n- 加 import com.yuanc.client.core.tunnel.TunAddressPlan;\n- 把「(a4 + a6).forEach { builder.addAddress(it.first, it.second) }」这一行换成下面四行(一字不改):\n        // IPv4 地址按 /32 交给系统,原前缀另加路由:掩码不是 /32 时系统会先删后加这个地址,\n        // 删的那一下会清掉绑在它上面的端口,连接库刚开的 TCP 接收端口被清后界面显示已连接但所有连接被拒。\n        val plan = TunAddressPlan.plan(a4, a6)\n        plan.addresses.forEach { builder.addAddress(it.first, it.second) }\n- if (auto) 里,安卓 13 及以上那一支,在 r6 那一行之后、排除路由那一行之前加:\n                plan.routes.forEach { builder.addRoute(IpPrefix(InetAddress.getByName(it.first), it.second)) }\n- else 那一支,在 (range4 + range6) 那一行之后加:\n                plan.routes.forEach { builder.addRoute(it.first, it.second) }\n- fingerprint 那一行不动;这个文件别的地方不动。整个文件里 builder.addAddress( 只许出现这一处。\n\n五、开工须知\n\ndocs/开工须知-安卓.md 末尾加一节,原文如下(一字不改):\n\n## 6. 网卡地址的两条规矩\n\n2026-12-11 在真机(三星 S25 Ultra,安卓 16)上查实。改建网卡的代码或配置里的网卡地址之前先读。\n\n- **IPv4 地址按 /32 交给系统,原前缀另加一条路由**(core 的 `TunAddressPlan`,隧道包的 `LibboxPlatform.openTun` 用它)。系统给网卡设掩码时,掩码不是 /32 就先删后加这个地址;删的那一下,系统会清掉绑在这个地址上的全部端口。连接库在网卡建好后几毫秒内开 TCP 接收端口,约一到两成的连接里它被一并清掉:界面显示「已连接」,所有连接被拒,不会自己恢复。/32 不触发先删后加。\n- **虚拟网卡只配 IPv4 地址**(core 的 `AndroidConfigRenderer`)。没有 IPv6 地址和路由时,系统自己把 IPv6 拦掉,所以不许调 `allowFamily`。配了 IPv6 地址,连接库开 IPv6 接收端口时地址还没就绪,固定等 1 秒重试,这 1 秒全机不通。\n\n六之前补一节(2026-12-11 修订):节点侧的参考配置\n\n设计正本规定:手机端生成的配置,口径正本是节点 node/exitnode/proxy/subscription.py 的 render_android_subscription,样本是 node/tests/golden/proxy/client-android.json,core 的 PairingTests 直接读这份样本逐字比对。所以网卡地址两边一起改,PairingTests 不许动:\n- node/exitnode/proxy/subscription.py 的 render_android_subscription:把设 platform 的那一行换成下面四行(一字不改),函数别处不动:\n    tun = config[\"inbounds\"][0]\n    tun[\"platform\"] = {\"http_proxy\": {\"enabled\": False}}\n    # 安卓的虚拟网卡只配 IPv4 地址:IPv6 由系统拦;配了 IPv6 地址,连接库开 IPv6 接收端口要等 1 秒重试(docs/开工须知-安卓.md §6)。\n    tun[\"address\"] = [item for item in tun[\"address\"] if \":\" not in item]\n- node/tests/golden/proxy/client-android.json:tun 入站的 address 只留 \"172.19.0.1/30\" 一项(删掉 fdfe 开头那一行和上一行行尾的逗号),别处一个字节不动。\n- node/tests/test_proxy_client_render.py(2026-12-11 第二次修订):公共校验函数 assert_no_fallback 原来要求网卡地址里必须有 IPv6 地址;安卓改成只配 IPv4 后,这一条按平台分开。只改三处,文件别处一个字不动:\n  1. 函数签名改成:def assert_no_fallback(config, *, tun_ipv6=True):\n  2. 函数里 assert any(ipaddress.ip_interface(a).version == 6 for a in tun[\"address\"]) 那一行,换成下面两行(一字不改,缩进同原行):\n    # 电脑版的虚拟网卡带 IPv6 地址;安卓只配 IPv4,IPv6 由系统拦(docs/开工须知-安卓.md §6)。\n    assert any(ipaddress.ip_interface(a).version == 6 for a in tun[\"address\"]) is tun_ipv6\n  3. test_android_and_vless_export 里的 assert_no_fallback(android) 改成 assert_no_fallback(android, tun_ipv6=False)。test_windows_exact_golden_and_no_fallback 里的调用不动。\n- 节点给电脑版生成的配置(render_client_windows、client-windows.json)不动;node 目录下除上面三个文件外都不动。\n- 这份参考配置生产里没有调用方,只有测试读它,不涉及节点发版。\n\n六、验收\n\n五项全绿才交活:\n- SHAPE:python -I docs/plans/checks/yc_android_tun_addr_1211.py shape\n- CORE:python -I docs/plans/checks/yc_android_tun_addr_1211.py core(core 用例不少于 178 条,TunAddressPlanTests 不少于 6 条,AndroidConfigRendererTunTests 不少于 3 条,原有各测试类条数不减,失败、出错、跳过都是 0)\n- APP:python -I docs/plans/checks/yc_android_tun_addr_1211.py app(规范检查、编调试包、核安装包)\n- RUFF:python -m ruff check .\n- NODE:python -m pytest -q node/tests/test_proxy_client_render.py(节点侧参考配置与样本逐字一致)\n\nandroid 的 src/main 下任何文件(含注释)不许出现 fdfe:dcba、allowFamily、allowBypass。",
   "background": "项目:澳洲出口节点与客户端(外包)。安卓 App 已能导入配对文件、连接、断开、核验出口。本单只改建虚拟网卡的两处写法。\n\n开工先读(全文):\n- docs/开工须知-安卓.md\n- android/app/src/main/kotlin/com/yuanc/client/tunnel/LibboxPlatform.kt\n- android/core/src/main/kotlin/com/yuanc/client/core/render/AndroidConfigRenderer.kt\n- android/core/src/main/kotlin/com/yuanc/client/core/tunnel/TunSlot.kt 与它的测试(照这个风格写新测试)\n- android/core/src/test/kotlin/com/yuanc/client/core/TestPairing.kt(testPairing() 在这里)\n\n已经在真机上查实的事实(派单方 2026-12-11 实测,别再自己探,也不用真机):\n1. 系统建网卡时,每个 IPv4 地址先按 /32 加上,再设掩码;掩码不是 /32 就先删后加。手机上监听地址事件,12 次连接 12 次都是「加 172.19.0.1/32 → 删 172.19.0.1/32 → 加 172.19.0.1/30」。\n2. 系统的网络守护进程收到删地址事件,会销毁绑在这个地址上的全部 TCP 套接字,监听中的也算。连接库在网卡建好后几毫秒内就在 172.19.0.1 上开 TCP 监听,赶在销毁之前开出来的会被一并销毁;连接库的接收循环遇错直接退出,不重开。此后进隧道的 TCP 握手全被内核回拒绝。出事时隧道进程里那个套接字的句柄还在,系统的监听列表里已经没有它。\n3. 原版 12 轮断开重连有 2 轮不通。IPv4 按 /32 交给系统的实验包:60 轮 0 轮不通,0 次删地址事件,收发正常。\n4. 连接库开 IPv6 监听时地址还没就绪,报「地址不可用」后固定睡 1 秒重试,这 1 秒不读网卡。原版 10 轮里 9 轮 IPv6 监听比 IPv4 监听晚约 1000 毫秒出现。\n5. 虚拟网卡不配 IPv6 地址、不加 IPv6 路由时,系统自己给 VPN 加一条 IPv6 不可达路由。只配 IPv4 的实验包:直连 IPv6 的探针 1 毫秒内失败,连接后首个请求 0.3~0.6 秒(原版 1 秒多),发往局域网的探针没有漏出。\n6. 现在是全量路由(0.0.0.0/0),/32 下 172.19.0.2 靠这条路由进网卡。原前缀路由是给以后不走全量路由的配置留的。\n\n跑法:\n- core 单测:python scripts/android/gradle.py --no-libbox :core:test\n- 每条命令单独执行,不写 cd &&、管道、2>&1。\n- 本机没有手机和模拟器也能做完,四项验收都不需要设备。\n\n岔路:契约没写到的选择题,停下交 blocked 并写 forks,不自己定。",
   "baseRef": "origin/main",
   "nonGoals": [
-    "不改 node/** 的安卓配置渲染与金样(手机 App 自己生成配置,不用节点侧那份)",
+    "不改节点给电脑版生成的配置;节点侧只改安卓那份参考配置的网卡地址、它的样本、测试里按平台分开的那一条断言,node 目录下别的文件不动",
     "不改连接库、不换网络栈(stack 仍是 system)、不改路由规则、DNS、出站",
     "不做连上后的本地自检、自动重连和状态文案(另卡)",
     "不改任何界面文字与界面代码",
@@ -17,7 +17,10 @@
   "allowedPaths": [
     "android/app/src/**",
     "android/core/src/**",
-    "docs/开工须知-安卓.md"
+    "docs/开工须知-安卓.md",
+    "node/exitnode/proxy/subscription.py",
+    "node/tests/golden/proxy/client-android.json",
+    "node/tests/test_proxy_client_render.py"
   ],
   "forbiddenPaths": [
     ".codex/**",
@@ -50,44 +53,45 @@
     {
       "id": "SHAPE",
       "kind": "command",
+      "required": true,
       "argv": [
         "python",
         "-I",
         "docs/plans/checks/yc_android_tun_addr_1211.py",
         "shape"
       ],
-      "required": true,
       "timeoutSec": 120
     },
     {
       "id": "CORE",
       "kind": "command",
+      "required": true,
+      "note": "经 gradle.py --no-libbox 跑 core 单测并判结果:合计不少于 178 条,两个新测试类各自不少于规定条数,原有各类不减,失败、出错、跳过都是 0。",
       "argv": [
         "python",
         "-I",
         "docs/plans/checks/yc_android_tun_addr_1211.py",
         "core"
       ],
-      "required": true,
-      "timeoutSec": 2400,
-      "note": "经 gradle.py --no-libbox 跑 core 单测并判结果:合计不少于 178 条,两个新测试类各自不少于规定条数,原有各类不减,失败、出错、跳过都是 0。"
+      "timeoutSec": 2400
     },
     {
       "id": "APP",
       "kind": "command",
+      "required": true,
+      "note": "经 gradle.py 跑 :app:lintDebug :app:assembleDebug,再核调试包:三种处理器、dex 里有 TunAddressPlan 且没有虚拟网卡的 IPv6 地址。",
       "argv": [
         "python",
         "-I",
         "docs/plans/checks/yc_android_tun_addr_1211.py",
         "app"
       ],
-      "required": true,
-      "timeoutSec": 3600,
-      "note": "经 gradle.py 跑 :app:lintDebug :app:assembleDebug,再核调试包:三种处理器、dex 里有 TunAddressPlan 且没有虚拟网卡的 IPv6 地址。"
+      "timeoutSec": 3600
     },
     {
       "id": "RUFF",
       "kind": "command",
+      "required": true,
       "argv": [
         "python",
         "-m",
@@ -95,8 +99,21 @@
         "check",
         "."
       ],
-      "required": true,
       "timeoutSec": 300
+    },
+    {
+      "id": "NODE",
+      "kind": "command",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "node/tests/test_proxy_client_render.py"
+      ],
+      "required": true,
+      "timeoutSec": 600,
+      "note": "节点侧安卓参考配置与样本逐字一致;core 的 PairingTests 读同一份样本。"
     }
   ],
   "sandbox": "workspace-write",
@@ -108,7 +125,8 @@
     "读 background 列出的文件。",
     "先写第二、三节的两个测试类,再写 TunAddressPlan、改 AndroidConfigRenderer。",
     "按第四节改 LibboxPlatform.openTun。",
+    "按「六之前补一节」改节点侧的参考配置、样本和测试里那一条断言。",
     "按第五节在开工须知末尾加一节。",
-    "SHAPE、CORE、APP、RUFF 全绿后交活;交活说明另写一段给不懂编程的人看的大白话总结。"
+    "SHAPE、CORE、APP、RUFF、NODE 全绿后交活;交活说明另写一段给不懂编程的人看的大白话总结。"
   ]
 }
