@@ -5,15 +5,21 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/Theme.YuanC"
         android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules">
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver android:name=".PackageReplacedReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- 规范检查要求系统豁免类型另带精确闹钟权限；VPN 应用走 VPN 许可，上游官方安卓应用同样忽略此项。 -->
         <!-- 系统的 VPN 许可弹窗取本服务的名字，转义后超过 30 个字符会被截成乱码；一个汉字转义后占 8 个字符，所以名字最多三个汉字。 -->
         <service

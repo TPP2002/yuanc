@@ -1,6 +1,7 @@
 package com.yuanc.client.core.tunnel
 
 import com.yuanc.client.core.exit.ExitStatus
+import com.yuanc.client.core.protection.ProtectionReading
 import com.yuanc.client.core.state.ConnectionState
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -14,6 +15,8 @@ data class TunnelSnapshot(
     val hint: String? = null,
     val message: String? = null,
     val exitIp: String? = null,
+    val guarding: Boolean = false,
+    val protection: ProtectionReading? = null,
 ) {
     fun encode(): String = json.encodeToString(this)
 

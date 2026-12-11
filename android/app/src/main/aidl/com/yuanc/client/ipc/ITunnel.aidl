@@ -7,4 +7,5 @@ interface ITunnel {
     void register(ITunnelCallback callback);
     oneway void unregister(ITunnelCallback callback);
     oneway void disconnect();
+    oneway void refreshProtection();
 }

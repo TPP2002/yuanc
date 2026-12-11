@@ -9,17 +9,24 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.RemoteException
 import com.yuanc.client.core.state.ConnectionState
+import com.yuanc.client.core.storage.ConnectIntentStore
+import java.io.File
 import com.yuanc.client.core.tunnel.TunnelSnapshot
 import com.yuanc.client.core.tunnel.TunnelTexts
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 class TunnelClient(private val context: Context) : ServiceConnection {
+    companion object {
+        const val RECOVERY_WATCHDOG_MS = 20_000L
+    }
+    var onUnexpectedDeath: (() -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
     private val state = MutableStateFlow(TunnelSnapshot())
     val snapshot: StateFlow<TunnelSnapshot> = state
     private var service: ITunnel? = null
     private var bound = false
+    private var recoveryWatchdog: Runnable? = null
     private val callback = object : ITunnelCallback.Stub() {
         override fun onSnapshot(json: String) {
             main.post { runCatching { TunnelSnapshot.decode(json) }.getOrNull()?.let { state.value = it } }
@@ -31,7 +38,7 @@ class TunnelClient(private val context: Context) : ServiceConnection {
         }
     }
 
-    private fun active() = state.value.state in listOf(ConnectionState.Connecting, ConnectionState.Connected, ConnectionState.Reconnecting)
+    private fun active() = state.value.guarding || state.value.state in listOf(ConnectionState.Connecting, ConnectionState.Connected, ConnectionState.Reconnecting)
 
     fun bind() {
         if (bound) return
@@ -40,6 +47,7 @@ class TunnelClient(private val context: Context) : ServiceConnection {
     }
 
     fun unbind() {
+        cancelWatchdog()
         if (!bound) return
         try {
             service?.unregister(callback)
@@ -60,6 +68,13 @@ class TunnelClient(private val context: Context) : ServiceConnection {
         }
     }
 
+    fun refreshProtection() {
+        try {
+            service?.refreshProtection()
+        } catch (_: RemoteException) {
+        }
+    }
+
     override fun onServiceConnected(name: ComponentName, binder: IBinder) {
         try {
             val remote = ITunnel.Stub.asInterface(binder)
@@ -67,6 +82,8 @@ class TunnelClient(private val context: Context) : ServiceConnection {
             binder.linkToDeath(death, 0)
             remote.register(callback)
             state.value = TunnelSnapshot.decode(remote.snapshot())
+            cancelWatchdog()
+            refreshProtection()
         } catch (_: RemoteException) {
             died()
         }
@@ -82,13 +99,27 @@ class TunnelClient(private val context: Context) : ServiceConnection {
 
     private fun died() {
         clear()
-        if (!active()) return
-        state.value = TunnelSnapshot(state = ConnectionState.Disconnected, message = TunnelTexts.INTERRUPTED)
-        // 隧道进程意外死掉后,系统有时留下前台服务记录,通知一直写着「已连接」;停掉这条记录,通知随之撤下
-        try {
-            context.stopService(Intent().setComponent(TunnelContract.component(context)))
-        } catch (_: RuntimeException) {
+        if (!active() || recoveryWatchdog != null) return
+        state.value = TunnelSnapshot(state = ConnectionState.Reconnecting, message = TunnelTexts.RECOVERING)
+        val timeout = Runnable {
+            recoveryWatchdog = null
+            if (service == null) {
+                state.value = TunnelSnapshot(message = TunnelTexts.INTERRUPTED)
+                ConnectIntentStore(File(context.filesDir, "session")).set(false)
+                try {
+                    context.stopService(Intent().setComponent(TunnelContract.component(context)))
+                } catch (_: RuntimeException) {
+                }
+            }
         }
+        recoveryWatchdog = timeout
+        main.postDelayed(timeout, RECOVERY_WATCHDOG_MS)
+        onUnexpectedDeath?.invoke()
+    }
+
+    private fun cancelWatchdog() {
+        recoveryWatchdog?.let { main.removeCallbacks(it) }
+        recoveryWatchdog = null
     }
 
     override fun onServiceDisconnected(name: ComponentName) = clear()

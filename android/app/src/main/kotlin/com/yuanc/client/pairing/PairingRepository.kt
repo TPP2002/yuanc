@@ -6,6 +6,8 @@ import android.net.Uri
 import com.yuanc.client.core.pairing.PairingFile
 import com.yuanc.client.core.pairing.PairingText
 import com.yuanc.client.core.storage.PairingStore
+import com.yuanc.client.core.storage.PairingEditor
+import com.yuanc.client.core.storage.ConnectIntentStore
 import com.yuanc.client.storage.KeystoreCipher
 import java.io.File
 import java.io.FileNotFoundException
@@ -15,8 +17,9 @@ import java.io.ByteArrayOutputStream
 class PairingSaveException(cause: IOException) : IOException(cause)
 class PairingRepository(context: Context) {
     private val store = PairingStore(File(context.filesDir, "pairing"), KeystoreCipher())
+    private val editor = PairingEditor(store, locked = { ConnectIntentStore(File(context.filesDir, "session")).wanted })
     fun load(): PairingFile? = store.load()
-    fun clear() = store.clear()
+    fun clear() = editor.clear()
     fun importFrom(resolver: ContentResolver, uri: Uri): PairingFile {
         val bytes = (resolver.openInputStream(uri) ?: throw FileNotFoundException()).use { input ->
             val output = ByteArrayOutputStream()
@@ -30,7 +33,7 @@ class PairingRepository(context: Context) {
         }
         val pairing = PairingFile.parse(PairingText.decode(bytes))
         try {
-            store.save(pairing)
+            editor.save(pairing)
         } catch (error: IOException) {
             throw PairingSaveException(error)
         }

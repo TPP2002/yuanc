@@ -24,7 +24,7 @@ enum class Tab { Connect, Scope, Account, Update }
 enum class Page { About, Licenses, Gpl, Apache }
 
 @Composable
-fun AppScreen(snapshot: TunnelSnapshot, pairing: PairingStatus, loaded: Boolean, busy: Busy, local: String?, importError: String?, clearError: String?, preview: PreviewState?, onAction: (HeroAction) -> Unit, onClear: () -> Unit) {
+fun AppScreen(snapshot: TunnelSnapshot, pairing: PairingStatus, loaded: Boolean, busy: Busy, local: String?, importError: String?, clearError: String?, preview: PreviewState?, onAction: (HeroAction) -> Unit, onClear: () -> Unit, protection: ProtectionUi, onProtection: (ProtectionAction) -> Unit) {
     var tabName by rememberSaveable { mutableStateOf((preview?.tab ?: Tab.Connect).name) }
     var stackNames by rememberSaveable { mutableStateOf(preview?.stack?.joinToString(",") { it.name } ?: "") }
     var dialog by rememberSaveable { mutableStateOf(preview?.clearDialog ?: false) }
@@ -70,9 +70,9 @@ fun AppScreen(snapshot: TunnelSnapshot, pairing: PairingStatus, loaded: Boolean,
                     license != null -> LicensePage(license)
                     page == Page.Licenses -> LicensesPage(notices) { selected -> if (preview == null) changeStack(stack + if (selected.id == "GPL-3.0") Page.Gpl else Page.Apache) }
                     page == Page.About -> AboutPage { if (preview == null) changeStack(stack + Page.Licenses) }
-                    tab == Tab.Connect -> ConnectPage(snapshot, pairing, busy, local) { if (preview == null) onAction(it) }
+                    tab == Tab.Connect -> ConnectPage(snapshot, pairing, busy, local, protection, { if (preview == null) onProtection(it) }) { if (preview == null) onAction(it) }
                     tab == Tab.Scope -> ScopePage()
-                    tab == Tab.Account -> AccountPage(pairing, ConnectionView.active(snapshot.state), busy == Busy.Importing, importError, clearError, dialog, preview != null, { if (preview == null) onAction(HeroAction.Import) }, { if (preview == null) dialog = it }, { if (preview == null) onClear() })
+                    tab == Tab.Account -> AccountPage(pairing, ConnectionView.locksPairing(snapshot), busy == Busy.Importing, importError, clearError, dialog, preview != null, { if (preview == null) onAction(HeroAction.Import) }, { if (preview == null) dialog = it }, { if (preview == null) onClear() })
                     else -> UpdatePage { if (preview == null) changeStack(stack + Page.About) }
                 }
             }
@@ -92,4 +92,6 @@ fun AppScreen(snapshot: TunnelSnapshot, pairing: PairingStatus, loaded: Boolean,
             Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
         }
     }
+    if (protection.guide) ProtectionGuide(snapshot, protection) { if (preview == null) onProtection(it) }
+    if (protection.disconnectDialog) DisconnectDialog { if (preview == null) onProtection(it) }
 }
