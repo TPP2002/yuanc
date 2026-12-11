@@ -175,6 +175,7 @@ def test_check_unintegrated_layers_are_not_passed(capsys, monkeypatch):
                                                 "updated_at": rescue_state.iso(runner.now())})
     runner.responses[("systemctl", "is-active", "exitnode-rescue.timer")] = CompletedResult(out="active")
     harden(runner)
+    guard(runner)
     from exitnode import publisher
     runner.files[publisher.TOOL] = "工具"
     runner.responses[(publisher.TOOL,)] = CompletedResult(out="ExternalIPAddress = 8.8.8.8")
@@ -185,11 +186,13 @@ def test_check_unintegrated_layers_are_not_passed(capsys, monkeypatch):
     layers = json.loads(capsys.readouterr().out)["layers"]
     assert [layer["result"] for layer in layers] == [
         "通过", "通过", "未知", "跳过", "跳过", "通过", "通过", "通过", "通过", "通过", "通过",
-        "通过"]
-    assert layers[-7]["name"] == "看门狗"
-    assert layers[-6]["name"] == "救援单元"
-    assert layers[-5]["name"] == "服务加固"
-    assert layers[-5]["layer"] == "hardening"
+        "通过", "通过"]
+    assert layers[-8]["name"] == "看门狗"
+    assert layers[-7]["name"] == "救援单元"
+    assert layers[-6]["name"] == "服务加固"
+    assert layers[-6]["layer"] == "hardening"
+    assert layers[-5]["name"] == "资源保底"
+    assert layers[-5]["layer"] == "resources"
     assert layers[-3]["name"] == "隧道服务"
     assert layers[-2]["name"] == "客户端托管服务"
     assert layers[-1]["name"] == "管理网页"
@@ -200,6 +203,18 @@ def harden(runner, user="exitnode\n", code=0, active="active"):
         CompletedResult(out=user))
     runner.responses[("systemctl", "is-active", "exitnode-nft.service")] = CompletedResult(
         code, active)
+
+
+def guard(runner):
+    from exitnode import resguard
+
+    for path, text in resguard.FILES.items():
+        runner.files[path] = text
+    runner.responses[("systemctl", "show", "exitnode-proxy.service", "-p", "Slice")] = (
+        CompletedResult(out="Slice=exitnode.slice\nMemoryMin=268435456\nMemorySwapMax=0\n"
+                            "OOMScoreAdjust=-900\n"))
+    runner.responses[("systemctl", "show", "exitnode.slice")] = CompletedResult(
+        out="MemoryMin=402653184\nCPUWeight=500\n")
 
 
 @pytest.mark.parametrize("user,code,active,expected", [

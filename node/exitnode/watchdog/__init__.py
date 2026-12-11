@@ -19,6 +19,7 @@ def tick(config, runner, clock=lambda: datetime.now(UTC)):
         rows = probes.probe(config, runner)
         failed = any(p["result"] == "失败" for p in rows)
     value["probes"] = rows
+    value["pressure"] = probes.pressure(runner)
     ladder.refresh_window(value, now)
     if not failed:
         # 未知监听不算失败；隧道进程与配置仍必须明确通过。

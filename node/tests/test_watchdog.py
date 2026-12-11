@@ -740,3 +740,133 @@ def test_decide_respects_cooldown_within_backoff_without_sanitize():
     assert "冷却中" in action.reason
     value["next_action_at"] = (NOW + timedelta(seconds=1201)).isoformat()
     assert decide(value, rows, NOW, config).name == "restart_service"
+
+
+PRESSURE_MEMORY = "/proc/pressure/memory"
+PRESSURE_CPU = "/proc/pressure/cpu"
+CHECK_TIMEOUT = RunnerError("系统命令无法执行或执行超时")
+
+
+def pressure(runner, *, memory_some=0.0, memory_full=0.0, cpu_some=0.0):
+    runner.files[PRESSURE_MEMORY] = (
+        f"some avg10={memory_some:.2f} avg60=1.25 avg300=0.45 total=123456\n"
+        f"full avg10={memory_full:.2f} avg60=0.75 avg300=0.29 total=65432\n")
+    runner.files[PRESSURE_CPU] = (
+        f"some avg10={cpu_some:.2f} avg60=13.50 avg300=8.20 total=987654\n"
+        "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+
+
+def proxy_row(config, runner):
+    return next(p for p in state.read(config, runner)["probes"] if p["layer"] == "L-proxy")
+
+
+def test_pressure_reading_is_written_into_the_record():
+    config, runner = setup()
+    pressure(runner, memory_some=3.5, memory_full=1.25, cpu_some=38.5)
+    assert run_at(config, runner) == 0
+    assert state.read(config, runner)["pressure"] == {
+        "memory_some_avg10": 3.5, "memory_some_avg60": 1.25,
+        "memory_full_avg10": 1.25, "memory_full_avg60": 0.75,
+        "cpu_some_avg10": 38.5, "cpu_some_avg60": 13.5}
+
+
+@pytest.mark.parametrize("memory,cpu", [
+    (None, None), ("乱码", "乱码"), ("some avg10=abc avg60=1 avg300=1 total=1\n", ""),
+])
+def test_unreadable_pressure_is_recorded_as_unknown(memory, cpu):
+    config, runner = setup()
+    if memory is not None:
+        runner.files[PRESSURE_MEMORY], runner.files[PRESSURE_CPU] = memory, cpu
+    assert run_at(config, runner) == 0
+    assert state.read(config, runner)["pressure"] is None
+
+
+@pytest.mark.parametrize("reading,expected", [
+    (None, False),
+    ({"memory_some_avg10": 19.99, "memory_full_avg10": 9.99, "cpu_some_avg10": 59.99}, False),
+    ({"memory_some_avg10": 20.0, "memory_full_avg10": 0.0, "cpu_some_avg10": 0.0}, True),
+    ({"memory_some_avg10": 0.0, "memory_full_avg10": 10.0, "cpu_some_avg10": 0.0}, True),
+    ({"memory_some_avg10": 0.0, "memory_full_avg10": 0.0, "cpu_some_avg10": 60.0}, True),
+])
+def test_starved_thresholds(reading, expected):
+    assert probes.starved(reading) is expected
+
+
+@pytest.mark.parametrize("stalled", ["is-active", "check"])
+def test_stalled_probe_on_starved_machine_is_unknown_and_never_escalates(stalled):
+    config, runner = setup()
+    pressure(runner, memory_some=65.0, memory_full=35.0, cpu_some=20.0)
+    key = (("systemctl", "is-active", "exitnode-proxy.service") if stalled == "is-active"
+           else (config.proxy.binary, "check", "-c", LIVE))
+    runner.responses[key] = CHECK_TIMEOUT
+    for minute in range(45):
+        assert run_at(config, runner, minute) == 0
+    row = proxy_row(config, runner)
+    assert row["result"] == "未知"
+    assert row["reason"] == "整机内存或处理器吃紧，检查命令没跑完，暂不据此判故障"
+    value = state.read(config, runner)
+    assert value["state"] == "normal" and value["consecutive_failures"] == 0
+    assert value["actions"] == []
+    sent = commands(runner)
+    assert RESTART not in sent and REBOOT not in sent
+    # 没有明确通过，就不把当前配置记成「上次可用」。
+    assert LAST_GOOD not in runner.files
+
+
+def test_stalled_probe_on_idle_machine_still_counts_as_failure():
+    config, runner = setup()
+    pressure(runner, memory_some=0.4, memory_full=0.2, cpu_some=8.0)
+    runner.responses[(config.proxy.binary, "check", "-c", LIVE)] = CHECK_TIMEOUT
+    for minute in range(3):
+        assert run_at(config, runner, minute) == 1
+    assert proxy_row(config, runner)["result"] == "失败"
+    assert run_at(config, runner, 3) == 1
+    assert commands(runner).count(RESTART) == 1
+
+
+def test_stalled_probe_without_pressure_files_still_counts_as_failure():
+    config, runner = setup()
+    runner.responses[(config.proxy.binary, "check", "-c", LIVE)] = CHECK_TIMEOUT
+    assert run_at(config, runner) == 1
+    assert proxy_row(config, runner)["result"] == "失败"
+
+
+@pytest.mark.parametrize("fault", ["inactive", "bad-config"])
+def test_definite_tunnel_fault_on_starved_machine_still_recovers(fault):
+    config, runner = setup()
+    pressure(runner, memory_some=65.0, memory_full=35.0, cpu_some=90.0)
+    if fault == "inactive":
+        broken(runner)
+    else:
+        runner.responses[(config.proxy.binary, "check", "-c", LIVE)] = CompletedResult(1)
+    for minute in range(4):
+        assert run_at(config, runner, minute) == 1
+    assert proxy_row(config, runner)["result"] == "失败"
+    assert commands(runner).count(RESTART) == 1
+
+
+def test_record_written_before_this_version_still_loads():
+    config, runner = setup()
+    value = state.fresh()
+    value.update(restart_times=[NOW.isoformat()], restart_count_window=1)
+    state.save(config, runner, value, NOW)
+    old = json.loads(runner.files[state.path(config)])
+    del old["pressure"]
+    runner.files[state.path(config)] = json.dumps(old, ensure_ascii=False)
+    loaded = state.read(config, runner)
+    assert loaded["pressure"] is None and loaded["restart_count_window"] == 1
+    pressure(runner, cpu_some=12.0)
+    assert run_at(config, runner) == 0
+    saved = state.read(config, runner)
+    assert not any(a["action"] == "rebuild_state" for a in saved["actions"])
+    assert saved["pressure"]["cpu_some_avg10"] == 12.0
+
+
+@pytest.mark.parametrize("junk", ["很高", 3, ["a"], {"memory_some_avg10": "高"}])
+def test_junk_pressure_in_record_is_dropped_not_treated_as_corrupt(junk):
+    config, runner = setup()
+    state.save(config, runner, state.fresh(), NOW)
+    raw = json.loads(runner.files[state.path(config)])
+    raw["pressure"] = junk
+    runner.files[state.path(config)] = json.dumps(raw, ensure_ascii=False)
+    assert state.read(config, runner)["pressure"] is None

@@ -20,6 +20,7 @@ from . import (
     nft,
     publisher,
     report,
+    resguard,
     service,
     systemd,
     tcptune,
@@ -274,6 +275,26 @@ def _install(config, config_path, runner, manifest):
             if runner.exists(path) and not any(s["step"] == step for s in manifest.steps):
                 raise ValueError("已有同名服务文件未在本安装清单中，请联系维护人员")
             apply(step, write_unit, {"kind": "systemctl", "unit": unit})
+        guard_known = any(s["step"] == resguard.STEP for s in manifest.steps)
+        if config.node.resource_guard:
+            # 与已有服务文件一样拒绝认领：撤回时不许删别人的文件。
+            if not guard_known and resguard.present(runner):
+                raise ValueError("已有同名资源设置文件未在本安装清单中，请联系维护人员")
+            running = any(s["step"] == "启用隧道服务" and s["done_at"] for s in manifest.steps)
+            guard_changed = []
+
+            def write_guard():
+                guard_changed.append(resguard.install(runner))
+
+            # 排在第一次启动服务之前，新装的节点不用为它重启；装过的节点每次 init
+            # 按当前程序再比对一次，有改动才重启常驻服务。
+            if not apply(resguard.STEP, write_guard,
+                         {"kind": "resguard", "path": resguard.SLICE_PATH}):
+                write_guard()
+            if guard_changed[-1] and running:
+                successful.append("资源保底：设置已生效，在跑的常驻服务重启了一次，隧道会断几秒后自动重连")
+        elif guard_known and resguard.remove(runner):
+            successful.append("资源保底：开关已关，已撤掉设置，在跑的常驻服务重启了一次")
         apply("重载服务定义", lambda: runner.run(["systemctl", "daemon-reload"]),
               {"kind": "systemctl", "unit": "exitnode-admin.service", "reload_only": True})
         apply("启用管理面",
