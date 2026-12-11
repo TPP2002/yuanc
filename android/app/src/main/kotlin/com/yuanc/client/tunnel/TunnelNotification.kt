@@ -9,6 +9,7 @@ import android.content.ComponentName
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.yuanc.client.R
+import com.yuanc.client.MainActivity
 import com.yuanc.client.core.state.ConnectionState
 import com.yuanc.client.core.tunnel.TunnelSnapshot
 import com.yuanc.client.core.tunnel.TunnelTexts
@@ -38,11 +39,36 @@ class TunnelNotification(private val service: Service) {
         service.packageManager.getLaunchIntentForPackage(service.packageName)?.let {
             builder.setContentIntent(PendingIntent.getActivity(service, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         }
-        if (snapshot.state in listOf(ConnectionState.Connecting, ConnectionState.Connected, ConnectionState.Reconnecting)) {
-            val stop = Intent(TunnelContract.ACTION_STOP).setComponent(ComponentName(service, TunnelService::class.java))
-            val pending = PendingIntent.getService(service, 0, stop, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        if (snapshot.guarding || snapshot.state in listOf(ConnectionState.Connecting, ConnectionState.Connected, ConnectionState.Reconnecting)) {
+            val pending = if (snapshot.protection?.lockdown == true) {
+                val confirm = Intent(service, MainActivity::class.java)
+                    .putExtra(TunnelContract.EXTRA_CONFIRM_DISCONNECT, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                PendingIntent.getActivity(service, 1, confirm, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            } else {
+                val stop = Intent(TunnelContract.ACTION_STOP).setComponent(ComponentName(service, TunnelService::class.java))
+                PendingIntent.getService(service, 0, stop, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            }
             builder.addAction(0, TunnelTexts.NOTIFICATION_DISCONNECT, pending)
         }
         return builder.build()
+    }
+
+    fun alert(text: String?) {
+        val manager = service.getSystemService(NotificationManager::class.java)
+        if (text == null) {
+            manager.cancel(2)
+            return
+        }
+        manager.createNotificationChannel(NotificationChannel("alerts", TunnelTexts.ALERT_CHANNEL, NotificationManager.IMPORTANCE_HIGH))
+        val open = Intent(service, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val pending = PendingIntent.getActivity(service, 2, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        manager.notify(2, NotificationCompat.Builder(service, "alerts")
+            .setSmallIcon(R.drawable.ic_stat_tunnel)
+            .setContentTitle(TunnelTexts.NOTIFICATION_TITLE)
+            .setContentText(text)
+            .setContentIntent(pending)
+            .setAutoCancel(true)
+            .build())
     }
 }

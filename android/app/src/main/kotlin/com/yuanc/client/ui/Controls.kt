@@ -121,9 +121,13 @@ fun Badge(text: String) {
 }
 
 @Composable
-fun StatusLine(row: StatusRow) {
+fun StatusLine(row: StatusRow, onAction: (() -> Unit)? = null) {
     val palette = LocalPalette.current
-    Row(Modifier.fillMaxWidth().defaultMinSize(minHeight = Tokens.touch).padding(vertical = Tokens.s2), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.s3)) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val clickable = row.action != null && onAction != null
+    val click = if (clickable) Modifier.clickable(interactionSource = interaction, indication = null, onClick = checkNotNull(onAction)) else Modifier
+    Row(Modifier.fillMaxWidth().background(if (pressed) palette.surface3 else Color.Transparent).then(click).defaultMinSize(minHeight = Tokens.touch).padding(vertical = Tokens.s2), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.s3)) {
         StatusTile(row.tile, mark = true)
         Text(row.label, Modifier.width(Tokens.label), color = palette.text2, fontSize = Tokens.small, lineHeight = Tokens.smallLine)
         Column(Modifier.weight(1f)) {
@@ -136,6 +140,12 @@ fun StatusLine(row: StatusRow) {
             }
             Text(text, color = palette.textTone(row.tone), fontSize = Tokens.body, lineHeight = Tokens.valueLine)
             row.secondary?.let { Text(it, color = palette.text2, fontSize = Tokens.small, lineHeight = Tokens.smallLine) }
+        }
+        if (clickable) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(ViewTexts.GO_OPEN, color = palette.text2, fontSize = Tokens.small)
+                YcIcon(IconKind.Chevron, palette.text3, Modifier.size(20.dp))
+            }
         }
     }
 }

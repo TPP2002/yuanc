@@ -7,11 +7,18 @@ import com.yuanc.client.ipc.ITunnelCallback
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
+interface DebugControl {
+    fun kernelDown()
+    fun failNextStarts(count: Int)
+}
+
 object TunnelStatusHub {
     private val state = MutableStateFlow(TunnelSnapshot())
     val snapshot: StateFlow<TunnelSnapshot> = state
     private val callbacks = RemoteCallbackList<ITunnelCallback>()
     @Volatile var onDisconnect: (() -> Unit)? = null
+    @Volatile var onRefresh: (() -> Unit)? = null
+    @Volatile var debug: DebugControl? = null
 
     fun publish(next: TunnelSnapshot) {
         synchronized(callbacks) {
@@ -41,6 +48,9 @@ object TunnelStatusHub {
         }
         override fun disconnect() {
             onDisconnect?.invoke()
+        }
+        override fun refreshProtection() {
+            onRefresh?.invoke()
         }
     }
 }

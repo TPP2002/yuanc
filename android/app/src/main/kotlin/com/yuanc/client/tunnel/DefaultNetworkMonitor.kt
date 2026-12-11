@@ -30,7 +30,7 @@ class DefaultNetworkMonitor(private val connectivity: ConnectivityManager) {
         }
     }
 
-    suspend fun start() {
+    fun start() {
         val worker = HandlerThread("network-callback")
         worker.start()
         thread = worker

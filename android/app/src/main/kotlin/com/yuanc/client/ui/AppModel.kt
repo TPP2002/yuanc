@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.yuanc.client.core.pairing.PairingFormatException
 import com.yuanc.client.core.storage.StoredPairingUnreadableException
+import com.yuanc.client.core.storage.PairingLockedException
 import com.yuanc.client.core.ui.PairingStatus
 import com.yuanc.client.pairing.PairingRepository
 import com.yuanc.client.pairing.PairingSaveException
@@ -44,6 +45,8 @@ class AppModel(private val repository: PairingRepository) {
         try {
             val file = withContext(Dispatchers.IO) { repository.importFrom(resolver, uri) }
             pairing = PairingStatus.of(file)
+        } catch (error: PairingLockedException) {
+            importError = error.message
         } catch (error: PairingFormatException) {
             importError = error.message
         } catch (_: PairingSaveException) {
@@ -65,6 +68,8 @@ class AppModel(private val repository: PairingRepository) {
         try {
             withContext(Dispatchers.IO) { repository.clear() }
             pairing = PairingStatus.None
+        } catch (error: PairingLockedException) {
+            clearError = error.message
         } catch (_: IOException) {
             clearError = UiTexts.CLEAR_ERROR
         }

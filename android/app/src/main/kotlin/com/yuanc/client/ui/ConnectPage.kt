@@ -21,11 +21,12 @@ import com.yuanc.client.core.ui.PairingStatus
 import java.time.ZoneId
 
 @Composable
-fun ConnectPage(snapshot: TunnelSnapshot, pairing: PairingStatus, busy: Busy, local: String?, onAction: (HeroAction) -> Unit) {
+fun ConnectPage(snapshot: TunnelSnapshot, pairing: PairingStatus, busy: Busy, local: String?, protection: ProtectionUi, onProtection: (ProtectionAction) -> Unit, onAction: (HeroAction) -> Unit) {
     val hero = ConnectionView.hero(snapshot, pairing, busy)
     val message = ConnectionView.message(snapshot, local)
     val exit = ConnectionView.exitRow(snapshot)
     val pair = ConnectionView.pairingRow(pairing, ZoneId.systemDefault())
+    val guard = ConnectionView.protectionRow(snapshot, protection.last)
     val palette = LocalPalette.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val viewportHeight = constraints.maxHeight
@@ -48,10 +49,18 @@ fun ConnectPage(snapshot: TunnelSnapshot, pairing: PairingStatus, busy: Busy, lo
                     YcList {
                         StatusLine(exit)
                         Divider()
+                        StatusLine(guard) { onProtection(ProtectionAction.OpenVpnSettings) }
+                        Divider()
                         StatusLine(pair)
                     }
                     Spacer(Modifier.height(Tokens.s5))
-                    YcButton(hero.actionLabel, { onAction(hero.action) }, Modifier.fillMaxWidth(), hero.actionEnabled, hero.actionBusy)
+                    val secondary = hero.secondary
+                    if (secondary != null) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Tokens.s2)) {
+                            YcButton(hero.actionLabel, { onAction(hero.action) }, Modifier.weight(1f), hero.actionEnabled, hero.actionBusy)
+                            YcButton(checkNotNull(hero.secondaryLabel), { onAction(secondary) }, Modifier.weight(1f), hero.actionEnabled, busy == Busy.Disconnecting, ButtonKind.Secondary)
+                        }
+                    } else YcButton(hero.actionLabel, { onAction(hero.action) }, Modifier.fillMaxWidth(), hero.actionEnabled, hero.actionBusy)
                 }
             }.single().measure(loose)
             val gap = 24.dp.roundToPx()
