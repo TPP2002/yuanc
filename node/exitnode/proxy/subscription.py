@@ -10,7 +10,10 @@ from .registry import Device
 def render_android_subscription(ctx: ProxyContext, device: Device) -> dict:
     # SFA provides the VPN interface. No app exclusions or HTTP proxy bypasses.
     config = render_client_windows(ctx, device)
-    config["inbounds"][0]["platform"] = {"http_proxy": {"enabled": False}}
+    tun = config["inbounds"][0]
+    tun["platform"] = {"http_proxy": {"enabled": False}}
+    # 安卓的虚拟网卡只配 IPv4 地址:IPv6 由系统拦;配了 IPv6 地址,连接库开 IPv6 接收端口要等 1 秒重试(docs/开工须知-安卓.md §6)。
+    tun["address"] = [item for item in tun["address"] if ":" not in item]
     return config
 
 

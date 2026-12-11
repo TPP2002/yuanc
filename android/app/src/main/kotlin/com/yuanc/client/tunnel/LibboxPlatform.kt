@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.system.OsConstants
 import com.yuanc.client.core.logging.RedactingLog
+import com.yuanc.client.core.tunnel.TunAddressPlan
 import com.yuanc.client.core.tunnel.TunSlot
 import com.yuanc.client.core.tunnel.TunnelTexts
 import io.nekohasekai.libbox.*
@@ -64,15 +65,20 @@ class LibboxPlatform(
         val auto = options.autoRoute
         val dnsMode = options.dnsMode.value
         val builder = service.Builder().setSession(TunnelTexts.SESSION_NAME).setMtu(options.mtu).setMetered(false)
-        (a4 + a6).forEach { builder.addAddress(it.first, it.second) }
+        // IPv4 地址按 /32 交给系统,原前缀另加路由:掩码不是 /32 时系统会先删后加这个地址,
+        // 删的那一下会清掉绑在它上面的端口,连接库刚开的 TCP 接收端口被清后界面显示已连接但所有连接被拒。
+        val plan = TunAddressPlan.plan(a4, a6)
+        plan.addresses.forEach { builder.addAddress(it.first, it.second) }
         if (auto) {
             if (dnsMode != Libbox.DNSModeDisabled) dns.forEach { builder.addDnsServer(it) }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 (if (r4.isEmpty() && a4.isNotEmpty()) listOf("0.0.0.0" to 0) else r4).forEach { builder.addRoute(IpPrefix(InetAddress.getByName(it.first), it.second)) }
                 (if (r6.isEmpty() && a6.isNotEmpty()) listOf("::" to 0) else r6).forEach { builder.addRoute(IpPrefix(InetAddress.getByName(it.first), it.second)) }
+                plan.routes.forEach { builder.addRoute(IpPrefix(InetAddress.getByName(it.first), it.second)) }
                 (e4 + e6).forEach { builder.excludeRoute(IpPrefix(InetAddress.getByName(it.first), it.second)) }
             } else {
                 (range4 + range6).forEach { builder.addRoute(it.first, it.second) }
+                plan.routes.forEach { builder.addRoute(it.first, it.second) }
             }
         }
         val fingerprint = listOf(options.mtu, a4, a6, r4, r6, e4, e6, range4, range6, dns, auto, dnsMode).toString()
