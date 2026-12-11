@@ -18,7 +18,7 @@ class TunnelTextsProtectionTests {
     }
     @Test fun manualGuardingAndOrdinaryManual() {
         assertEquals(TunnelTexts.MANUAL_GUARDING, TunnelTexts.notificationText(TunnelSnapshot(state = ConnectionState.NeedsManual, guarding = true)))
-        assertEquals("需人工处理", TunnelTexts.notificationText(TunnelSnapshot(state = ConnectionState.NeedsManual)))
+        assertEquals("需要处理", TunnelTexts.notificationText(TunnelSnapshot(state = ConnectionState.NeedsManual)))
         assertEquals(TunnelTexts.CONNECTED_VERIFIED, TunnelTexts.notificationText(TunnelSnapshot(ConnectionState.Connected, ExitStatus.Verified, protection = off.copy(alwaysOn = true, lockdown = true))))
     }
     @Test fun allMessageKeys() {

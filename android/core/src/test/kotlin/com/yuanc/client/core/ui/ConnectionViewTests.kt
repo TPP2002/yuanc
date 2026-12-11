@@ -14,7 +14,7 @@ class ConnectionViewTests {
     @Test fun unreadable() { assertEquals("需要重新导入", ConnectionView.hero(TunnelSnapshot(), PairingStatus.Unreadable, Busy.None).title) }
     @Test fun disconnected() { assertEquals("未连接", hero(ConnectionState.Disconnected).title) }
     @Test fun connecting() { assertEquals("正在连接", hero(ConnectionState.Connecting).title) }
-    @Test fun connected() { assertEquals("所有应用都从澳洲出口上网", hero(ConnectionState.Connected).subtitle) }
+    @Test fun connected() { assertEquals("", hero(ConnectionState.Connected).subtitle) }
     @Test fun mismatch() { assertEquals("出口与澳洲节点不一致，请联系管理员", hero(ConnectionState.Connected, ExitStatus.Mismatch).subtitle) }
     @Test fun unverifiable() { assertEquals("出口无法核验（隧道内暂无回应）", hero(ConnectionState.Connected, ExitStatus.Unverifiable).subtitle) }
     @Test fun reconnecting() { assertEquals("正在重连", hero(ConnectionState.Reconnecting).title) }
@@ -38,7 +38,7 @@ class ConnectionViewTests {
         val connected = TunnelSnapshot(ConnectionState.Connected, ExitStatus.Mismatch, "提示", "消息")
         assertEquals(MessageLine("本地", TextTone.Bad), ConnectionView.message(connected, "本地"))
         assertEquals(MessageLine("提示", TextTone.Bad), ConnectionView.message(connected, null))
-        assertEquals(MessageLine("消息", TextTone.Bad), ConnectionView.message(TunnelSnapshot(message = "消息"), null))
+        assertNull(ConnectionView.message(TunnelSnapshot(message = "消息"), null))
         assertNull(ConnectionView.message(TunnelSnapshot(), null))
     }
     @Test fun exitRows() {

@@ -51,24 +51,26 @@ object ConnectionView {
             !locksPairing(snapshot) && pairing is PairingStatus.None -> view(TileSpec(Tone.N, Glyph.Plug), ViewTexts.NEED_PAIR, ViewTexts.PAIR_HELP, TextTone.Muted, HeroAction.Import, ViewTexts.IMPORT)
             !locksPairing(snapshot) && pairing is PairingStatus.Unreadable -> view(TileSpec(Tone.Bad, Glyph.Bang), ViewTexts.NEED_REIMPORT, ViewTexts.PAIR_UNREADABLE, TextTone.Bad, HeroAction.Import, ViewTexts.IMPORT)
             else -> when (snapshot.state) {
-                ConnectionState.Disconnected -> view(TileSpec(Tone.N, Glyph.Ring), ViewTexts.DISCONNECTED, ViewTexts.DISCONNECTED_SUB, TextTone.Muted, HeroAction.Connect, ViewTexts.CONNECT)
-                ConnectionState.Connecting -> view(TileSpec(Tone.Info, Glyph.Bars, Flow.Forward), ViewTexts.CONNECTING, ViewTexts.CONNECTING_SUB, TextTone.Muted, HeroAction.Disconnect, ViewTexts.DISCONNECT)
+                ConnectionState.Disconnected -> {
+                    val message = snapshot.message
+                    view(TileSpec(Tone.N, Glyph.Ring), ViewTexts.DISCONNECTED, message ?: "", if (message != null) TextTone.Bad else TextTone.Muted, HeroAction.Connect, ViewTexts.CONNECT)
+                }
+                ConnectionState.Connecting -> view(TileSpec(Tone.Info, Glyph.Bars, Flow.Forward), ViewTexts.CONNECTING, "", TextTone.Muted, HeroAction.Disconnect, ViewTexts.DISCONNECT)
                 ConnectionState.Connected -> {
                     val unprotected = snapshot.protection?.isProtected == false && snapshot.exit != ExitStatus.Mismatch
-                    val subtitle = when {
-                        snapshot.exit == ExitStatus.Mismatch -> ViewTexts.MISMATCH_SUB
-                        unprotected -> ViewTexts.UNPROTECTED_SUB
-                        snapshot.exit == ExitStatus.Unverifiable -> ViewTexts.UNVERIFIABLE_SUB
-                        else -> ViewTexts.CONNECTED_SUB
+                    val subtitle = when (snapshot.exit) {
+                        ExitStatus.Mismatch -> ViewTexts.MISMATCH_SUB
+                        ExitStatus.Unverifiable -> ViewTexts.UNVERIFIABLE_SUB
+                        else -> ""
                     }
-                    val tone = when {
-                        snapshot.exit == ExitStatus.Mismatch -> TextTone.Bad
-                        unprotected || snapshot.exit == ExitStatus.Unverifiable -> TextTone.Warn
+                    val tone = when (snapshot.exit) {
+                        ExitStatus.Mismatch -> TextTone.Bad
+                        ExitStatus.Unverifiable -> TextTone.Warn
                         else -> TextTone.Muted
                     }
                     view(TileSpec(if (unprotected) Tone.Warn else Tone.Ok, Glyph.Check, filled = true), ViewTexts.CONNECTED, subtitle, tone, HeroAction.Disconnect, ViewTexts.DISCONNECT)
                 }
-                ConnectionState.Reconnecting -> view(TileSpec(Tone.Info, Glyph.Spin, Flow.Reverse), ViewTexts.RECONNECTING, ViewTexts.RECONNECTING_SUB, TextTone.Muted, HeroAction.Disconnect, ViewTexts.DISCONNECT)
+                ConnectionState.Reconnecting -> view(TileSpec(Tone.Info, Glyph.Spin, Flow.Reverse), ViewTexts.RECONNECTING, "", TextTone.Muted, HeroAction.Disconnect, ViewTexts.DISCONNECT)
                 ConnectionState.NeedsLogin -> view(TileSpec(Tone.Warn, Glyph.Ask, Flow.Fast), ViewTexts.NEED_LOGIN, snapshot.message ?: ViewTexts.LOGIN_SUB, TextTone.Warn, HeroAction.Connect, ViewTexts.CONNECT)
                 ConnectionState.NeedsManual -> view(TileSpec(Tone.Bad, Glyph.Bang), ViewTexts.NEED_MANUAL, snapshot.message ?: ViewTexts.MANUAL_SUB, TextTone.Bad, HeroAction.Connect, if (snapshot.guarding) ViewTexts.RECONNECT else ViewTexts.CONNECT).let {
                     if (snapshot.guarding) it.copy(secondary = HeroAction.Disconnect, secondaryLabel = ViewTexts.DISCONNECT) else it
@@ -87,10 +89,6 @@ object ConnectionView {
     fun message(snapshot: TunnelSnapshot, local: String?): MessageLine? = when {
         local != null -> MessageLine(local, TextTone.Bad)
         snapshot.state == ConnectionState.Connected && snapshot.hint != null -> MessageLine(snapshot.hint, if (snapshot.exit == ExitStatus.Mismatch) TextTone.Bad else TextTone.Warn)
-        snapshot.state == ConnectionState.Connected && snapshot.protection?.isProtected == false -> MessageLine(ViewTexts.UNPROTECTED_DETAIL, TextTone.Warn)
-        snapshot.state == ConnectionState.NeedsManual && snapshot.guarding -> MessageLine(ViewTexts.GUARDING_DETAIL, TextTone.Warn)
-        snapshot.state == ConnectionState.Reconnecting && snapshot.message != null -> MessageLine(snapshot.message, TextTone.Warn)
-        snapshot.state == ConnectionState.Disconnected && snapshot.message != null -> MessageLine(snapshot.message, TextTone.Bad)
         else -> null
     }
     fun exitRow(snapshot: TunnelSnapshot): StatusRow {
