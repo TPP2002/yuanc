@@ -52,6 +52,7 @@ CLASS_MIN = {
     "AndroidConfigRendererTextTests": 1,
     "TunAddressPlanTests": 9,
     "AndroidConfigRendererTunTests": 3,
+    "ConnectionViewCopyTests": 6,
 }
 MIN_CORE_TESTS = sum(CLASS_MIN.values())
 ABIS = {"arm64-v8a", "armeabi-v7a", "x86_64"}
@@ -85,33 +86,34 @@ NEW_CORE_TESTS = [
     "storage/ConnectIntentStoreTests.kt", "protection/ProtectionStoreTests.kt",
     "ui/ConnectionViewProtectionTests.kt", "tunnel/TunnelTextsProtectionTests.kt",
     "tunnel/TunnelSnapshotProtectionTests.kt", "storage/PairingEditorTests.kt",
+    "ui/ConnectionViewCopyTests.kt",
 ]
 # 定稿文字:必须原样出现在 core 的 main 源码里
 CORE_TEXTS = [
     "断网保护", "已打开", "没打开", "检测中…", "上次连接时开了", "上次连接时没开", "还没连接过",
-    "断网保护没打开",
-    "连接断了会直接走国内网络。在系统 VPN 设置里点本应用旁边的齿轮，把里面两个开关都打开才能挡住。",
-    "去打开", "重新连接",
-    "为了不走国内网络，别的应用都被挡着。点「重新连接」再试；要用国内网络，点「断开」。",
-    "连接中不能更换或清除配对文件，请先断开。",
-    "已连接 · 断网保护没打开", "需人工处理 · 多次重连都没连上", "连接意外中断了。",
-    "连续 4 次都没能启动连接，请再点一次「连接」。",
-    "多次重连都没连上，手机现在上不了网。", "连接反复意外中断，已停止自动重连。",
-    "连接中断提醒", "连接意外中断了，点这里重新连接。", "VPN 被系统或别的应用关掉了，点这里重新连接。",
-    "连接反复意外中断，已停止自动重连。点这里重新连接。",
-    "登录已到期，请重新登录。", "登录凭据不可用，请重新登录。", "账号已停用，请联系管理员。",
-    "设备数量已达到上限，请联系管理员。", "本设备已被吊销，请联系管理员。", "请求参数不正确，请联系管理员。",
-    "服务器返回异常，请联系管理员。",
+    "去打开", "重新连接", "连接中不能更换或清除配对文件，请先断开。",
+    "已连接 · 断网保护没打开", "连接中断了", "没能连上", "重连失败，手机上不了网",
+    "连接反复中断，已停止自动重连", "连接中断提醒", "连接被关掉了",
+    "没拿到 VPN 许可", "VPN 被别的应用占用", "还没导入配对文件",
+    "登录已到期，请重新登录", "登录凭据不可用，请重新登录", "账号已停用，请联系管理员",
+    "设备数量已达到上限，请联系管理员", "本设备已被吊销，请联系管理员", "请求参数不正确，请联系管理员",
+    "服务器返回异常，请联系管理员",
+]
+# 删繁后不许再出现(负责人 2026-12-12:提示写得太啰嗦):在 core 与 app 的 main 源码里出现即判不过
+GONE_TEXTS = [
+    "连接断了会直接走国内网络", "为了不走国内网络", "正在重新连接…", "正在启动隧道…",
+    "连上后，所有应用都从澳洲出口上网", '"所有应用都从澳洲出口上网"', "意外", "点这里", "请再点一次",
+    "在系统弹窗里允许", "先导入再连接", "多次重连都没连上", "需人工处理",
+    "靠它们挡住", "不关的话，系统可能在后台停掉连接", "有的手机另有这两个开关", "直到再次连接或重启手机",
+    '重新登录。"', '联系管理员。"',
+    "UNPROTECTED_DETAIL", "GUARDING_DETAIL", "UNPROTECTED_SUB", "CONNECTED_SUB", "CONNECTING_SUB",
+    "RECONNECTING_SUB", "GUIDE_VPN_DESCRIPTION", "GUIDE_BATTERY_DESCRIPTION", "GUIDE_AUTOSTART_DESCRIPTION",
 ]
 # 定稿文字:必须原样出现在 app 的 main 源码里
 APP_TEXTS = [
-    "断开连接？",
-    "断开后手机会上不了网，直到再次连接或重启手机；要用国内网络，到系统 VPN 设置里点本应用旁边的齿轮，关掉第二个开关。",
-    "打开断网保护", "VPN 设置里的两个开关",
-    "点本应用旁边的齿轮，把「始终开启」和下面那一项都打开。连接断了时，靠它们挡住别的应用走国内网络。",
-    "关闭电池优化", "不关的话，系统可能在后台停掉连接，断了也拉不起来。",
-    "允许自启动和后台运行", "有的手机另有这两个开关，在本应用的设置页里打开。",
-    "已关闭", "没关闭", "知道了",
+    "断开连接？", "断开后手机上不了网，重新连接或关掉断网保护后恢复",
+    "打开断网保护", "VPN 开关", "点本应用旁的齿轮，两个都打开", "关闭电池优化", "允许后台运行",
+    "已关闭", "没关闭", "知道了", "GUIDE_VPN_HINT",
 ]
 APP_NEEDED = {
     "tunnel/TunnelService.kt": [
@@ -204,6 +206,10 @@ def shape():
         bad.append("core 源码不得引用 android.* 包")
     bad += [f"core 的 main 源码缺定稿文字「{t}」" for t in CORE_TEXTS if t not in core_text]
     app_text = joined(APP_MAIN)
+    for t in GONE_TEXTS:
+        for label, text in (("core", core_text), ("app", app_text)):
+            if t in text:
+                bad.append(f"{label} 的 main 源码还有删繁前的「{t}」")
     bad += [f"app 的 main 源码缺定稿文字「{t}」" for t in APP_TEXTS if t not in app_text]
     for name, needles in APP_NEEDED.items():
         bad += missing(read(APP_KT / name), needles, f"app/{name}")

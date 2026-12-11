@@ -63,12 +63,8 @@ CORE_NEEDED = {
     "render/AndroidConfigRenderer.kt": ["fun renderText(node: NodeInfo): String"],
 }
 CORE_TEXTS = [
-    "还没有导入配对文件，先导入再连接。",
-    "没拿到系统的 VPN 许可。再点「连接」并在系统弹窗里允许。",
-    "别的 VPN 应用占用了 VPN。再点「连接」并在系统弹窗里允许。",
-    "连接没能启动，请再点一次「连接」。",
-    "VPN 被系统或别的应用关掉了。",
-    "连接意外中断了，请重新连接。",
+    # 2026-12-12 负责人嫌啰嗦,提示文字按 ANDROID-KILLSWITCH-1203 删繁后的定稿
+    "还没导入配对文件", "没拿到 VPN 许可", "VPN 被别的应用占用", "没能连上", "连接被关掉了", "连接中断了",
     "连接状态",
 ]
 APP_MAIN = ANDROID / "app" / "src" / "main"
