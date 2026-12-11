@@ -90,7 +90,7 @@ NEW_CORE_TESTS = [
 CORE_TEXTS = [
     "断网保护", "已打开", "没打开", "检测中…", "上次连接时开了", "上次连接时没开", "还没连接过",
     "断网保护没打开",
-    "连接断了会直接走国内网络。打开系统里的「始终开启的 VPN」和「屏蔽未使用 VPN 的连接」才能挡住。",
+    "连接断了会直接走国内网络。在系统 VPN 设置里点本应用旁边的齿轮，把里面两个开关都打开才能挡住。",
     "去打开", "重新连接",
     "为了不走国内网络，别的应用都被挡着。点「重新连接」再试；要用国内网络，点「断开」。",
     "连接中不能更换或清除配对文件，请先断开。",
@@ -106,9 +106,9 @@ CORE_TEXTS = [
 # 定稿文字:必须原样出现在 app 的 main 源码里
 APP_TEXTS = [
     "断开连接？",
-    "断开后手机会上不了网，直到再次连接或重启手机；要用国内网络，到系统设置里关掉本应用的「屏蔽未使用 VPN 的连接」。",
-    "打开断网保护", "始终开启的 VPN、屏蔽未使用 VPN 的连接",
-    "连接断了时，靠这两项挡住别的应用走国内网络。在系统 VPN 设置里点本应用旁边的齿轮打开。",
+    "断开后手机会上不了网，直到再次连接或重启手机；要用国内网络，到系统 VPN 设置里点本应用旁边的齿轮，关掉第二个开关。",
+    "打开断网保护", "VPN 设置里的两个开关",
+    "点本应用旁边的齿轮，把「始终开启」和下面那一项都打开。连接断了时，靠它们挡住别的应用走国内网络。",
     "关闭电池优化", "不关的话，系统可能在后台停掉连接，断了也拉不起来。",
     "允许自启动和后台运行", "有的手机另有这两个开关，在本应用的设置页里打开。",
     "已关闭", "没关闭", "知道了",
@@ -117,11 +117,22 @@ APP_NEEDED = {
     "tunnel/TunnelService.kt": [
         "START_STICKY", "isAlwaysOn()", "isLockdownEnabled()", "TunnelSession(",
         "PROTECTION_INTERVAL_MS = 60_000L", "EXTRA_RECOVER",
+        "WATCH_DELAY_MS = 90_000L", "WATCH_INTERVAL_MS = 30_000L", "AlarmManager.ELAPSED_REALTIME", "watchPending(",
     ],
-    "tunnel/TunnelNotification.kt": ["EXTRA_CONFIRM_DISCONNECT", "IMPORTANCE_HIGH"],
+    "tunnel/TunnelNotification.kt": ["EXTRA_CONFIRM_DISCONNECT", "AlertNotifier.show("],
     "tunnel/TunnelStatusHub.kt": ["refreshProtection", "DebugControl"],
-    "ipc/TunnelClient.kt": ["RECOVERY_WATCHDOG_MS = 20_000L", "refreshProtection", "onUnexpectedDeath"],
-    "ipc/TunnelContract.kt": ["EXTRA_RECOVER", "EXTRA_CONFIRM_DISCONNECT"],
+    "ipc/TunnelClient.kt": [
+        "RECOVERY_WATCHDOG_MS = 20_000L", "REBIND_INTERVAL_MS = 2_000L", "refreshProtection", "onUnexpectedDeath",
+        "TunnelContract.serviceRunning(",
+    ],
+    "ipc/TunnelContract.kt": [
+        "EXTRA_RECOVER", "EXTRA_CONFIRM_DISCONNECT", "ACTION_WATCH", "fun serviceRunning(", "getRunningServices",
+        "fun watchPending(",
+    ],
+    "ipc/AlertNotifier.kt": ["object AlertNotifier", "fun show(", "IMPORTANCE_HIGH"],
+    "watch/TunnelWatchReceiver.kt": [
+        "class TunnelWatchReceiver", "EXTRA_RECOVER", "TunnelContract.serviceRunning(", "AlertNotifier.show(",
+    ],
     "PackageReplacedReceiver.kt": ["class PackageReplacedReceiver", "EXTRA_RECOVER"],
 }
 UI_NEEDED = [
@@ -131,7 +142,7 @@ UI_NEEDED = [
 ]
 MANIFEST_NEEDED = [
     "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "android.intent.action.MY_PACKAGE_REPLACED",
-    ".PackageReplacedReceiver", 'android:launchMode="singleTop"',
+    ".PackageReplacedReceiver", 'android:launchMode="singleTop"', ".watch.TunnelWatchReceiver",
 ]
 DEBUG_MANIFEST_NEEDED = [
     "com.yuanc.client.debug.KERNEL_DOWN", "com.yuanc.client.debug.FAIL_STARTS", "android.permission.DUMP",
@@ -215,6 +226,10 @@ def shape():
             for needle, why in FORBIDDEN_IN_ANDROID_MAIN.items():
                 if needle in text:
                     bad.append(f"{path.relative_to(ANDROID).as_posix()} 出现「{needle}」:{why}")
+    for path in sources(APP_KT):
+        rel = path.relative_to(APP_KT).as_posix()
+        if not rel.startswith("tunnel/") and "import com.yuanc.client.tunnel" in read(path):
+            bad.append(f"app/{rel} 引用了隧道包:只有隧道包能碰连接库,别的包经 TunnelContract 用类名字符串")
     for name in NEW_CORE_TESTS:
         text = read(CORE_TEST / name)
         if not text:
